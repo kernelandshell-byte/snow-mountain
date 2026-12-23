@@ -275,3 +275,55 @@ test('a typed date and the date dropdown both apply, rather than the typed one w
   assert.deepEqual(names(await search('widgets', { store, filters: { after: now - 100 * DAY, before: now - 10 * DAY } })), ['mid']);
   assert.deepEqual(names(await search('widgets after:1', { store, filters: { after: now - 100 * DAY } })), []);
 });
+
+// Browsing: a filter with nothing to search for lists what it lets through.
+test('a site on its own lists everything read there, newest first', async () => {
+  const store = createMemoryStore();
+  const now = Date.now();
+  for (const [host, name, age] of [['docs.example', 'old', 30], ['docs.example', 'new', 1], ['www.docs.example', 'mid', 9], ['sub.docs.example', 'sub', 4], ['other.example', 'no', 2]]) {
+    await store.putPage({
+      url: 'https://' + host + '/' + name, title: name, text: 'Some words about ' + name + ' that were read once.', lastSeen: now - age * DAY,
+    });
+  }
+  const result = await search('site:docs.example', { store });
+  assert.equal(result.mode, 'browse');
+  assert.deepEqual(result.results.map((r) => r.title), ['new', 'sub', 'mid', 'old']);
+  assert.equal(result.total, 4);
+  assert.ok(result.results.every((r) => r.snippet.text && r.snippet.ranges.length === 0), 'shown by how they begin');
+
+  const paged = await search('site:docs.example', { store, limit: 2, offset: 2 });
+  assert.deepEqual(paged.results.map((r) => r.title), ['mid', 'old']);
+  assert.equal(paged.hasMore, false);
+
+  const dated = await search('after:7', { store });
+  assert.deepEqual(dated.results.map((r) => r.title), ['new', 'no', 'sub']);
+  const both = await search('site:docs.example before:7', { store });
+  assert.deepEqual(both.results.map((r) => r.title), ['mid', 'old']);
+  const without = await search('after:7 -site:docs.example', { store });
+  assert.deepEqual(without.results.map((r) => r.title), ['no']);
+});
+
+test('nothing typed, or only something to leave out, lists nothing', async () => {
+  const store = await corpus();
+  for (const query of ['', '   ', '-churn', '-"signup month"', '-site:alpha.example']) {
+    assert.equal((await search(query, { store })).results.length, 0, JSON.stringify(query));
+  }
+});
+
+test('a phrase or a site left out removes those pages and no others', async () => {
+  const store = createMemoryStore();
+  const texts = {
+    'https://a.example/1': 'The cat sat with the brown dog all afternoon by the fire.',
+    'https://b.example/2': 'The cat was brown, and the dog was somewhere else entirely.',
+    'https://c.example/3': 'A cat alone, asleep in the only chair that catches the sun.',
+    'https://img.c.example/4': 'Another cat, on another chair, in much the same patch of sun.',
+  };
+  for (const [url, text] of Object.entries(texts)) await store.putPage({ url, title: 'Page', text });
+  const paths = async (query, options) =>
+    (await search(query, { store, ...options })).results.map((r) => new URL(r.url).pathname).sort();
+  assert.deepEqual(await paths('cat -"brown dog"'), ['/2', '/3', '/4']);
+  assert.deepEqual(await paths('cat -brown'), ['/3', '/4']);
+  assert.deepEqual(await paths('cat -site:c.example'), ['/1', '/2'], 'a site is everything under it');
+  assert.deepEqual(await paths('cat -site:img.c.example'), ['/1', '/2', '/3']);
+  assert.deepEqual(await paths('cat -"brown dog" -site:c.example'), ['/2']);
+});

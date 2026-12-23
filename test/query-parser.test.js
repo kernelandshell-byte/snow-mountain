@@ -90,3 +90,39 @@ test('a date that does not exist is ignored, not rolled over into another one', 
 test('an absurd number of days stops at the start of 1970', () => {
   assert.equal(parseWhen('99999999999'), 0);
 });
+
+test('a phrase can be left out as well as a word', () => {
+  const q = parseQuery('cats -"brown dog" -fish');
+  assert.deepEqual(q.terms, ['cats']);
+  assert.deepEqual(q.phrases, []);
+  assert.deepEqual(q.excludePhrases, [['brown', 'dog']]);
+  assert.deepEqual(q.exclude, ['fish']);
+  assert.deepEqual(q.lookup, ['cats']);
+});
+
+test('a hyphenated word is left out as the words in a row, not each of them', () => {
+  const q = parseQuery('results -well-known');
+  assert.deepEqual(q.excludePhrases, [['well', 'known']]);
+  assert.deepEqual(q.exclude, []);
+  assert.deepEqual(parseQuery('-"solo" x').exclude, ['solo'], 'one word in quotes is one word');
+});
+
+test('a hyphen inside a word leaves nothing out', () => {
+  const q = parseQuery('foo-"bar baz"');
+  assert.deepEqual(q.excludePhrases, []);
+  assert.deepEqual(q.phrases, [['bar', 'baz']]);
+});
+
+test('a site can be left out', () => {
+  const q = parseQuery('chairs -site:https://www.pinterest.com/ideas');
+  assert.deepEqual(q.excludeSites, ['pinterest.com']);
+  assert.deepEqual(q.terms, ['chairs']);
+  assert.equal(q.site, null);
+  assert.deepEqual(q.exclude, []);
+});
+
+test('typographic quotes are quotes', () => {
+  for (const text of ['\u201cbrown dog\u201d', '\u201ebrown dog\u201c', '\u00abbrown dog\u00bb', '\u201dbrown dog\u201d']) {
+    assert.deepEqual(parseQuery(text).phrases, [['brown', 'dog']], text);
+  }
+});

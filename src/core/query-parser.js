@@ -27,19 +27,42 @@ export function parseWhen(value, now = Date.now()) {
   return Number.isNaN(parsed) ? null : parsed;
 }
 
-// Supports bare terms, "quoted phrases", site:, before:/after: and -word.
+const wordsIn = (text) => (text.match(/[\p{L}\p{N}]+/gu) || []).map(foldTerm);
+
+// "site:https://www.example.com/page" means example.com, the same way a rule
+// typed like that does.
+const siteFrom = (text) => normaliseRule(text).split('/')[0] || null;
+
+// Supports bare terms, "quoted phrases", site:, before:/after:, and any of
+// -word, -"a phrase" and -site: to leave something out.
 export function parseQuery(input) {
-  const raw = String(input || '');
+  // Phones, word processors and half of Europe quote with something other
+  // than a straight quote, and a phrase pasted from one is still a phrase.
+  const raw = String(input || '').replace(/[\u201c-\u201f\u00ab\u00bb\uff02]/g, '"');
   const phrases = [];
   const bare = [];
   const exclude = [];
+  const excludePhrases = [];
+  const excludeSites = [];
   let site = null;
   let after = null;
   let before = null;
 
-  const rest = raw.replace(/"([^"]+)"/g, (_, phrase) => {
-    const words = phrase.match(/[\p{L}\p{N}]+/gu) || [];
-    if (words.length) phrases.push(words.map(foldTerm));
+  // Leaving out one word is a lookup; leaving out several in a row is a
+  // phrase, checked against positions like any other.
+  const leaveOut = (words) => {
+    if (words.length === 1) exclude.push(words[0]);
+    else if (words.length) excludePhrases.push(words);
+  };
+
+  // The hyphen only counts at the start of a word: 'foo-"bar"' is not an
+  // exclusion.
+  const rest = raw.replace(/(^|\s)-"([^"]+)"|"([^"]+)"/g, (_, lead, excluded, phrase) => {
+    if (excluded) leaveOut(wordsIn(excluded));
+    else {
+      const words = wordsIn(phrase);
+      if (words.length) phrases.push(words);
+    }
     return ' ';
   });
 
@@ -47,9 +70,7 @@ export function parseQuery(input) {
     if (!token) continue;
     const lower = token.toLowerCase();
     if (lower.startsWith('site:')) {
-      // "site:https://www.example.com/page" means example.com, the same way a
-      // rule typed like that does.
-      site = normaliseRule(token.slice(5)).split('/')[0] || null;
+      site = siteFrom(token.slice(5));
       continue;
     }
     if (lower.startsWith('after:')) {
@@ -60,16 +81,19 @@ export function parseQuery(input) {
       before = parseWhen(token.slice(7));
       continue;
     }
-    // A leading hyphen excludes a word, the way most search engines already
-    // work. Only a bare word: excluding a phrase would mean checking that no
-    // position in the page carries it, which is a different, bigger feature.
-    if (token.startsWith('-') && token.length > 1) {
-      const words = token.slice(1).match(/[\p{L}\p{N}]+/gu) || [];
-      for (const w of words) exclude.push(foldTerm(w));
+    if (lower.startsWith('-site:')) {
+      const unwanted = siteFrom(token.slice(6));
+      if (unwanted) excludeSites.push(unwanted);
       continue;
     }
-    const words = token.match(/[\p{L}\p{N}]+/gu) || [];
-    for (const w of words) bare.push(foldTerm(w));
+    // A leading hyphen leaves a word out, the way most search engines already
+    // work. "-well-known" is the two words in a row, not every page that
+    // happens to say "well" somewhere.
+    if (token.startsWith('-') && token.length > 1) {
+      leaveOut(wordsIn(token.slice(1)));
+      continue;
+    }
+    bare.push(...wordsIn(token));
   }
 
   const all = [...bare];
@@ -79,6 +103,8 @@ export function parseQuery(input) {
     terms: bare,
     phrases,
     exclude: [...new Set(exclude)],
+    excludePhrases,
+    excludeSites: [...new Set(excludeSites)],
     site,
     after,
     before,

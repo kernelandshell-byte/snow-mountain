@@ -56,7 +56,11 @@ export async function search(
 ) {
   const started = Date.now();
   const q = parseQuery(input);
-  if (q.isEmpty) {
+  // No words, but a site or a date: not a search for anything, and still a
+  // perfectly clear question. "site:example.com" is everything read there,
+  // "after:2026-03-01 before:2026-04-01" is everything read that month.
+  const browse = q.isEmpty && !!(q.site || q.after || q.before);
+  if (q.isEmpty && !browse) {
     return { results: [], total: 0, mode: 'empty', relaxed: {}, expanded: {}, tookMs: 0, query: q };
   }
 
@@ -189,6 +193,14 @@ export async function search(
     const excludedLists = await Promise.all(q.exclude.map((term) => store.readTerm(term)));
     for (const list of excludedLists) for (const entry of list) excludedIds.add(entry.id);
   }
+  await Promise.all(q.excludePhrases.map(async (phrase) => {
+    const words = [...new Set(phrase)];
+    const lists = await Promise.all(words.map((term) => store.readTerm(term)));
+    const byTerm = new Map(words.map((term, i) => [term, new Map(lists[i].map((entry) => [entry.id, entry]))]));
+    for (const id of byTerm.get(phrase[0]).keys()) {
+      if (phraseHit(phrase, byTerm, id)) excludedIds.add(id);
+    }
+  }));
 
   const sets = q.lookup.map((t) => postingsByTerm.get(t));
   let mode = 'and';
@@ -205,7 +217,10 @@ export async function search(
   // A half remembered phrase usually contains one wrong word. Returning
   // nothing when four terms out of five matched feels broken, so fall back
   // to a union and tell the caller that is what happened.
-  if (!candidates || candidates.size === 0) {
+  if (browse) {
+    mode = 'browse';
+    candidates = new Set(q.site ? await store.pageIdsForSite(q.site) : await store.pageIdsByRecency());
+  } else if (!candidates || candidates.size === 0) {
     mode = 'or';
     candidates = new Set();
     for (const s of sets) for (const id of s.keys()) candidates.add(id);
@@ -234,8 +249,9 @@ export async function search(
   const earlierOf = (a, b) => (a && b ? Math.min(a, b) : a || b || null);
   const after = laterOf(q.after, filters.after);
   const before = earlierOf(q.before, filters.before);
+  // There is no best match for no words, so a list of pages is newest first.
+  const sort = browse ? 'recent' : filters.sort || 'relevance';
 
-  //
   // Two ways to apply them, which have to agree. When no more pages matched
   // than the ranking below reads anyway, their records are read once, now,
   // and the filters are applied to them: the usual case, a word or two that
@@ -247,26 +263,33 @@ export async function search(
   // lastSeen is whole milliseconds, so "no later than before" is "earlier
   // than before + 1".
   const hi = before ? before + 1 : Infinity;
-  const wantsRecords = !!(site || after || before || filters.sort === 'recent');
+  const wantsRecords = !!(site || after || before || q.excludeSites.length || sort === 'recent');
   const preloaded = wantsRecords && candidates.size && candidates.size <= PRESCORE_LIMIT
     ? await store.readDocs([...candidates])
     : null;
   const wantedSite = site ? String(site).toLowerCase().replace(/^www\./, '') : null;
-  const onWantedSite = (domain) =>
-    typeof domain === 'string' && (domain === wantedSite || domain.endsWith('.' + wantedSite));
+  const onSite = (domain, wanted) =>
+    typeof domain === 'string' && (domain === wanted || domain.endsWith('.' + wanted));
   const inDates = (lastSeen) => Number.isFinite(lastSeen) && lastSeen >= lo && lastSeen < hi;
 
   if (preloaded) {
     for (const id of candidates) {
       const doc = preloaded.get(id);
-      if (!doc || (site && !onWantedSite(doc.domain)) || ((after || before) && !inDates(doc.lastSeen))) {
+      if (
+        !doc || (site && !onSite(doc.domain, wantedSite)) ||
+        ((after || before) && !inDates(doc.lastSeen)) ||
+        q.excludeSites.some((unwanted) => onSite(doc.domain, unwanted))
+      ) {
         candidates.delete(id);
       }
     }
   } else {
     if (site && candidates.size) {
-      const onSite = new Set(await store.pageIdsForSite(site));
-      for (const id of candidates) if (!onSite.has(id)) candidates.delete(id);
+      const wanted = new Set(await store.pageIdsForSite(site));
+      for (const id of candidates) if (!wanted.has(id)) candidates.delete(id);
+    }
+    for (const unwanted of q.excludeSites) {
+      for (const id of await store.pageIdsForSite(unwanted)) candidates.delete(id);
     }
     if ((after || before) && candidates.size) {
       const inRange = new Set(await store.pageIdsBetween(lo, hi));
@@ -298,13 +321,13 @@ export async function search(
   // Newest first comes straight off the lastSeen index; best match is a
   // cheap score from the postings already in memory.
   let order;
-  if (filters.sort === 'recent' && preloaded) {
+  if (sort === 'recent' && preloaded) {
     // The same order the lastSeen index gives, read backwards: newest
     // first, and the higher id first between two read in the same moment.
     order = [...candidates]
       .filter((id) => Number.isFinite(preloaded.get(id).lastSeen))
       .sort((a, b) => preloaded.get(b).lastSeen - preloaded.get(a).lastSeen || b - a);
-  } else if (filters.sort === 'recent') {
+  } else if (sort === 'recent') {
     order = [];
     for (const id of await store.pageIdsByRecency()) {
       if (candidates.has(id)) order.push(id);
@@ -361,7 +384,7 @@ export async function search(
     scored.push({ id, score, doc });
   }
 
-  if (filters.sort !== 'recent') scored.sort((a, b) => b.score - a.score || a.id - b.id);
+  if (sort !== 'recent') scored.sort((a, b) => b.score - a.score || a.id - b.id);
   const ranked = scored.concat(
     tail.filter((id) => docs.has(id)).map((id) => ({ id, score: 0, doc: docs.get(id) }))
   );
@@ -381,6 +404,20 @@ export async function search(
     domains.set(doc.domain, (domains.get(doc.domain) || 0) + 1);
   }
 
+  // Built before the clock is read. A snippet means splitting the whole page
+  // into words again, which on long pages is most of what a search costs, and
+  // the time in the interface is there so that a slow search can be seen.
+  const results = page.map(({ id, score, doc }) => ({
+    id,
+    score,
+    url: doc.url,
+    title: doc.title,
+    domain: doc.domain,
+    lastSeen: doc.lastSeen,
+    pinned: !!doc.pinned,
+    snippet: buildSnippet(doc.text || '', highlightTerms),
+  }));
+
   return {
     mode,
     relaxed,
@@ -391,18 +428,9 @@ export async function search(
       .sort((a, b) => b[1] - a[1])
       .slice(0, 8)
       .map(([domain, count]) => ({ domain, count })),
-    appliedFilters: { site, after, before, sort: filters.sort || 'relevance' },
+    appliedFilters: { site, after, before, sort },
     tookMs: Date.now() - started,
     query: q,
-    results: page.map(({ id, score, doc }) => ({
-      id,
-      score,
-      url: doc.url,
-      title: doc.title,
-      domain: doc.domain,
-      lastSeen: doc.lastSeen,
-      pinned: !!doc.pinned,
-      snippet: buildSnippet(doc.text || '', highlightTerms),
-    })),
+    results,
   };
 }

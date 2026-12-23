@@ -4,8 +4,13 @@
 // query-time fallback; see src/core/stemming.js.
 
 const WORD = /[\p{L}\p{N}]+/gu;
+const PLAIN = /^[\x00-\x7f]*$/;
 
 export function foldTerm(raw) {
+  // Plain ASCII has nothing to decompose and no marks to strip, so lowercasing
+  // is the whole job. Most words on most pages take this road, and this runs
+  // once per word of every page indexed, removed or shown in a result.
+  if (PLAIN.test(raw)) return raw.toLowerCase();
   return raw
     .normalize('NFKD')
     .replace(/\p{M}+/gu, '')

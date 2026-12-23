@@ -6,6 +6,26 @@
 
 import { tokenize } from './tokenizer.js';
 
+// Where to stop when a passage is longer than there is room for: at the end
+// of a word if one ends reasonably near, and never between the two halves of
+// an emoji. The passage a result opens with is quoted from this text, so half
+// a word at the end of it is a quote that is not on the page, and half an
+// emoji cannot be put in an address at all.
+function cutAt(text, from, limit) {
+  if (limit >= text.length) return text.length;
+  const isWord = (index) => /[\p{L}\p{N}\p{M}]/u.test(text[index] || '');
+  if (isWord(limit) && isWord(limit - 1)) {
+    for (let at = limit - 1; at > limit - 40 && at > from; at--) {
+      if (/\s/.test(text[at])) return at;
+    }
+  }
+  const unit = text.charCodeAt(limit);
+  return unit >= 0xdc00 && unit <= 0xdfff ? limit - 1 : limit;
+}
+
+// The end of a sentence or of a block, which extraction marks with a newline.
+const SENTENCE_START = /(?:[.!?]["'\u201d\u2019)\]]?\s+|\n\s*)/g;
+
 export function buildSnippet(text, queryTerms, { maxChars = 260, windowTokens = 40 } = {}) {
   if (!text) return { text: '', ranges: [] };
   const wanted = new Set(queryTerms);
@@ -16,7 +36,7 @@ export function buildSnippet(text, queryTerms, { maxChars = 260, windowTokens = 
   }
 
   if (hits.length === 0) {
-    const head = text.slice(0, maxChars).trim();
+    const head = text.slice(0, cutAt(text, 0, maxChars)).trim();
     return { text: head + (text.length > maxChars ? '…' : ''), ranges: [] };
   }
 
@@ -63,16 +83,21 @@ export function buildSnippet(text, queryTerms, { maxChars = 260, windowTokens = 
   let from = tokens[firstToken].start;
   let to = tokens[lastToken].end;
 
-  // Expand outward to sentence boundaries when they are close by.
-  const backWindow = text.slice(Math.max(0, from - 120), from);
-  const boundary = backWindow.lastIndexOf('. ');
-  if (boundary !== -1) from = Math.max(0, from - 120) + boundary + 2;
+  // Expand outward to sentence boundaries when they are close by, but not so
+  // far back that the words that were searched for no longer fit.
+  const lastHit = tokens[best.end].end;
+  const backFrom = Math.max(0, from - 120);
+  let boundary = -1;
+  for (const match of text.slice(backFrom, from).matchAll(SENTENCE_START)) {
+    boundary = backFrom + match.index + match[0].length;
+  }
+  if (boundary !== -1 && lastHit - boundary <= maxChars) from = boundary;
+  else if (lastHit - from > maxChars) from = tokens[best.start].start;
 
-  const forwardWindow = text.slice(to, to + 120);
-  const stop = forwardWindow.indexOf('. ');
-  if (stop !== -1) to = to + stop + 1;
+  const stop = text.slice(to, to + 120).search(/[.!?](?=\s|$)|\n/);
+  if (stop !== -1) to = to + stop + (text[to + stop] === '\n' ? 0 : 1);
 
-  if (to - from > maxChars) to = from + maxChars;
+  if (to - from > maxChars) to = cutAt(text, from, from + maxChars);
 
   // Trimmed by moving the bounds rather than the string, so the ranges below
   // still count from the first character shown. A passage that starts after

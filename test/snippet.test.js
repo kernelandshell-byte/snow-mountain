@@ -72,3 +72,20 @@ test('highlights still line up when the passage starts after a line break', () =
   const [from, to] = s.ranges[0];
   assert.equal(s.text.slice(from, to), 'sourdough');
 });
+
+test('a cut never lands inside an emoji', () => {
+  const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+  for (let pad = 0; pad < 60; pad++) {
+    const long = 'x'.repeat(pad) + '\u{1f600}'.repeat(300) + ' needle ' + '\u{1f680}'.repeat(300);
+    assert.doesNotMatch(buildSnippet(long, ['needle']).text, lone, 'around a match, padded by ' + pad);
+    assert.doesNotMatch(buildSnippet(long, ['absent']).text, lone, 'at the opening, padded by ' + pad);
+  }
+});
+
+test('the words that matched are always in the snippet', () => {
+  for (const before of [0, 40, 120, 200, 260, 400, 900]) {
+    const filler = 'lorem ipsum dolor sit amet consectetur '.repeat(40).slice(0, before);
+    const s = buildSnippet('Opening line here.\n' + filler + ' the needle in question ' + 'and then some more words '.repeat(30), ['needle']);
+    assert.ok(s.ranges.some(([a, b]) => s.text.slice(a, b) === 'needle'), 'with ' + before + ' characters before it');
+  }
+});
