@@ -211,6 +211,27 @@ check('an import leaves out what exclusions now cover', imported.excluded === 1 
 const futurePage = (await ask('RECENT', { limit: 1 }))[0];
 check('and does not accept a date in the future', futurePage.lastSeen <= Date.now(), futurePage.lastSeen);
 
+// Two computers, or before and after a reinstall: a newer copy brings newer
+// text, and must not cut the page's history down to its own.
+const longAgo = Date.now() - 300 * 86400000;
+const day = 86400000;
+const history = (over) => ({ url: 'https://history.example/a', title: 'History', ...over });
+await ask('IMPORT', { pages: [history({
+  text: 'What the page said the first time it was read, a good while ago.', visitCount: 9,
+  firstSeen: new Date(longAgo).toISOString(), lastSeen: new Date(longAgo + day).toISOString(),
+})] });
+await ask('IMPORT', { pages: [history({
+  text: 'What the page said later, after somebody had gone and rewritten it.', visitCount: 2,
+  firstSeen: new Date(longAgo + 100 * day).toISOString(), lastSeen: new Date(longAgo + 101 * day).toISOString(),
+})] });
+const merged = (await ask('SEARCH', { query: 'site:history.example' })).results[0];
+// Read most of a year ago, so a long way down the recent list.
+const mergedPage = (await ask('RECENT', { limit: 500 })).find((p) => p.url === 'https://history.example/a');
+check('an imported newer copy keeps the longer history',
+  mergedPage && mergedPage.firstSeen === longAgo && mergedPage.visitCount === 9 && /rewritten/.test(mergedPage.text),
+  mergedPage && { firstSeen: mergedPage.firstSeen - longAgo, visits: mergedPage.visitCount });
+check('and a site on its own can be listed', merged && merged.url === 'https://history.example/a', merged);
+
 // --- retention behind pinned pages ------------------------------------------
 // Used to: once the 500 oldest expired pages were pinned, the age limit
 // never removed anything again.

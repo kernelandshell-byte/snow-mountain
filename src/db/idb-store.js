@@ -344,7 +344,8 @@ export function createIdbStore(db) {
       if (existing && existing.contentHash === hash) {
         // Never backwards: re-importing an older export is not a visit.
         existing.lastSeen = Math.max(existing.lastSeen || 0, lastSeen);
-        existing.visitCount = (existing.visitCount || 0) + 1;
+        existing.visitCount = visitCount || (existing.visitCount || 0) + 1;
+        existing.firstSeen = firstSeen || existing.firstSeen;
         await req(pages.put(existing));
         await txDone(tx);
         return { id: existing.id, created: false, reindexed: false };
@@ -531,6 +532,9 @@ export function createIdbStore(db) {
           const cursor = cursorRequest.result;
           if (!cursor || out.length >= limit) return resolve();
           out.push(cursor.value);
+          // Stopping here rather than one step on: the step reads a whole
+          // page, text and all, only to find it was not wanted.
+          if (out.length >= limit) return resolve();
           cursor.continue();
         };
         cursorRequest.onerror = () => reject(cursorRequest.error);
@@ -538,14 +542,14 @@ export function createIdbStore(db) {
       return out;
     },
 
-    // One cursor step on an index, rather than reading every page, because
-    // this is on the path that opens the popup.
+    // One step along an index's keys, rather than reading every page or even
+    // the one it points at, because this is on the path that opens the popup.
     async oldestFirstSeen() {
       const tx = db.transaction('pages', 'readonly');
       const index = tx.objectStore('pages').index('firstSeen');
       return new Promise((resolve, reject) => {
-        const request = index.openCursor();
-        request.onsuccess = () => resolve(request.result ? request.result.value.firstSeen : null);
+        const request = index.openKeyCursor();
+        request.onsuccess = () => resolve(request.result ? request.result.key : null);
         request.onerror = () => reject(request.error);
       });
     },

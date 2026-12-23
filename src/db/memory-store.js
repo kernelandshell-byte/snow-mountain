@@ -95,7 +95,8 @@ export function createMemoryStore() {
       if (existing && existing.contentHash === hash) {
         // Never backwards: re-importing an older export is not a visit.
         existing.lastSeen = Math.max(existing.lastSeen || 0, lastSeen);
-        existing.visitCount = (existing.visitCount || 0) + 1;
+        existing.visitCount = visitCount || (existing.visitCount || 0) + 1;
+        existing.firstSeen = firstSeen || existing.firstSeen;
         return { id: existing.id, created: false, reindexed: false };
       }
 

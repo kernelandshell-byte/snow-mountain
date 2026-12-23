@@ -283,14 +283,23 @@ export async function importPages(pages) {
         continue;
       }
       const firstSeenRaw = Date.parse(page.firstSeen);
-      const firstSeen = Number.isFinite(firstSeenRaw) ? Math.min(firstSeenRaw, lastSeen) : null;
+      let firstSeen = Number.isFinite(firstSeenRaw) ? Math.min(firstSeenRaw, lastSeen) : null;
+      let visits = visitCount;
+      if (existing) {
+        // The two copies are the same page read on two computers, or before
+        // and after a reinstall, so its history is the longer of the two. The
+        // file's own numbers used to replace what was here, and a page first
+        // read last year became one first read last week.
+        firstSeen = Math.min(existing.firstSeen || lastSeen, firstSeen || lastSeen);
+        visits = Math.max(existing.visitCount || 1, visitCount || 1);
+      }
       const result = await store.putPage({
         url: page.url,
         title: typeof page.title === 'string' ? page.title.slice(0, 1000) : '',
         text,
         lastSeen,
         firstSeen,
-        visitCount,
+        visitCount: visits,
         pinned: page.pinned === true,
       });
       // Already there, unchanged: importing the same archive twice should

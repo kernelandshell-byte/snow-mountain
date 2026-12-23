@@ -305,6 +305,23 @@ export const contractCases = [
     },
   },
   {
+    name: 'history is restored onto a page whose text has not changed, too',
+    async run(store) {
+      const text = 'The same words in the archive and in the file being imported.';
+      await store.putPage({ url: 'https://restored.example/b', title: 't', text, lastSeen: 5000 });
+      await store.putPage({ url: 'https://restored.example/b', title: 't', text, lastSeen: 9000, firstSeen: 1000, visitCount: 4 });
+      const [row] = await store.listRecent(1);
+      assertEqual(row.firstSeen, 1000, 'first seen taken from the file');
+      assertEqual(row.visitCount, 4, 'and the count, rather than one more visit');
+      assertEqual(row.lastSeen, 9000, 'last seen moves on');
+      assertEqual(await store.oldestFirstSeen(), 1000, 'and the index of first reads agrees');
+      await store.putPage({ url: 'https://restored.example/b', title: 't', text, lastSeen: 9500 });
+      const [after] = await store.listRecent(1);
+      assertEqual(after.firstSeen, 1000, 'an ordinary visit leaves first seen alone');
+      assertEqual(after.visitCount, 5, 'and counts');
+    },
+  },
+  {
     name: 'an unindexable url is refused rather than stored badly',
     async run(store) {
       let threw = false;
