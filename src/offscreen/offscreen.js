@@ -8,6 +8,7 @@
 import * as pdfjsLib from '../vendor/pdfjs/pdf.mjs';
 import { MSG } from '../shared/messages.js';
 import { MAX_TEXT_BYTES } from '../shared/constants.js';
+import { pageText } from '../core/pdf-text.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('src/vendor/pdfjs/pdf.worker.mjs');
 
@@ -39,7 +40,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       for (let i = 1; i <= doc.numPages && text.length < MAX_TEXT_BYTES; i++) {
         const page = await doc.getPage(i);
         const content = await page.getTextContent();
-        text += content.items.map((item) => item.str).join(' ') + '\n';
+        text += pageText(content.items) + '\n';
+        // The page's fonts and operators, which nothing here will use again.
+        page.cleanup();
       }
       // Title deliberately does not come from here. doc.getMetadata() threw
       // in pdf.js's modern build ("getOrInsertComputed is not a function", a

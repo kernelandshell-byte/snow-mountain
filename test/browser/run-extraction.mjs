@@ -54,6 +54,19 @@ const sparsePage = `<!doctype html>
   <p>All systems normal.</p>
 </body></html>`;
 
+// The same kind of page as a build step leaves it: no whitespace anywhere
+// between one element and the next, so nothing in the text says where a list
+// item or a table cell ends except the markup.
+const minifiedPage =
+  '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Growing kiwifruit</title></head><body><article>' +
+  '<h1>Growing kiwifruit</h1><p>' + ARTICLE_SENTENCE.repeat(3) + '</p><h2>Varieties</h2>' +
+  '<ul><li>Hayward</li><li>Bruno</li><li>Abbott</li></ul>' +
+  '<table><tr><th>Name</th><th>Season</th></tr><tr><td>Apricot</td><td>Summer</td></tr></table>' +
+  '<p>Line one<br>line two, with an <b>emph</b>asis inside a word and a <a href="/x">link</a>.</p>' +
+  '<pre>first();\n  second();</pre>' +
+  '<p>' + 'The vines want a sheltered slope, a deep soil and a strong frame to climb over. '.repeat(6) + '</p>' +
+  '</article></body></html>';
+
 const browser = await chromium.launch({ args: ['--no-sandbox'] });
 const context = await browser.newContext();
 
@@ -76,7 +89,7 @@ await context.route('https://fixture.example/**', (route) => {
   route.fulfill({
     status: 200,
     contentType: 'text/html; charset=utf-8',
-    body: url.includes('dashboard') ? dashboardPage : url.includes('sparse') ? sparsePage : articlePage,
+    body: url.includes('minified') ? minifiedPage : url.includes('dashboard') ? dashboardPage : url.includes('sparse') ? sparsePage : articlePage,
   });
 });
 
@@ -134,6 +147,17 @@ const articleFallback = await extract('https://fixture.example/retro-fatigue', {
 check('the fallback is measurably worse, which is why it is a fallback',
   /Accept all cookies/.test(articleFallback.text) && /modern slavery/i.test(articleFallback.text),
   'fallback unexpectedly clean');
+
+// Glued together, "VarietiesHaywardBruno" is one word to the index, and none
+// of the three can be found again.
+const minified = await extract('https://fixture.example/minified');
+const words = minified.text.split(/\s+/);
+for (const word of ['Varieties', 'Hayward', 'Bruno', 'Abbott', 'Name', 'Season', 'Apricot', 'Summer']) {
+  check('minified: "' + word + '" is a word of its own', words.includes(word), JSON.stringify(minified.text.slice(0, 500)));
+}
+check('minified: a line break separates words', /Line one\s+line two/.test(minified.text), minified.text);
+check('minified: markup inside a word does not split it', words.includes('emphasis'), minified.text);
+check('minified: code keeps its lines', /first\(\);\n\s*second\(\);/.test(minified.text), minified.text);
 
 await browser.close();
 

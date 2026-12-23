@@ -52,16 +52,36 @@ export async function closeOffscreenIfIdle() {
   if (has) await chrome.offscreen.closeDocument().catch(() => {});
 }
 
+// Far longer than any real document takes: twelve thousand pages took nine
+// seconds. A file built to keep pdf.js busy for ever would otherwise hold a
+// processor core, the document and this worker for as long as Chrome is open.
+const PARSE_TIMEOUT_MS = 120 * 1000;
+
 // `source` is { base64 } or { bytes }, passed through as it came.
 export async function extractPdfText(source) {
   inFlight += 1;
+  // Armed before the work as well as after it. If Chrome stops this worker
+  // part way through, nothing after the await runs, and an alarm set only
+  // there would leave the document open with nobody left to close it.
+  armIdleAlarm();
+  let timer = null;
   try {
     await ensureOffscreenDocument();
-    const result = await chrome.runtime.sendMessage({ type: MSG.PARSE_PDF, payload: source });
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false, timedOut: true, error: 'took too long to read' }), PARSE_TIMEOUT_MS);
+    });
+    const result = await Promise.race([
+      chrome.runtime.sendMessage({ type: MSG.PARSE_PDF, payload: source }),
+      timeout,
+    ]);
+    // Closing the document is the only thing that stops a parse that will not
+    // stop itself.
+    if (result && result.timedOut) await chrome.offscreen.closeDocument().catch(() => {});
     return result || { ok: false, error: 'no response from the offscreen document' };
   } catch (error) {
     return { ok: false, error: String((error && error.message) || error) };
   } finally {
+    clearTimeout(timer);
     inFlight -= 1;
     armIdleAlarm();
   }
