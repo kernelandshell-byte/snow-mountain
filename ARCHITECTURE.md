@@ -29,7 +29,7 @@ Four consequences, all settled:
 3. **The extension cannot tell whether it worked.** The directive is gone before scripts run, so never build UI that claims "jumped to your passage". Say nothing and let the result speak.
 4. **Exactly two cases need the fallback**, and both are detectable in advance rather than being error paths: the URL is already open in a tab, or capture recorded that the page renders late, which covers most SPAs. In those two cases, send `HIGHLIGHT` to the content script and skip the fragment entirely.
 
-The fallback finds the quote in the page text (`core/quote-match.js`) and highlights it in place.
+The fallback finds the quote in the page text (`core/quote-match.js`) and highlights it in place. Text that is not on screen is skipped, since many pages carry a second copy of themselves for another width, and whitespace is ignored on both sides, since whether two pieces of a page have a space between them depends on how its HTML was written. It looks again for about five seconds, for a page still putting itself together, and gives up the moment somebody scrolls.
 
 ### Verified: a service worker cannot ask for persistent storage
 
@@ -248,7 +248,7 @@ Service worker to the offscreen document:
 
 Extension pages to service worker:
 
-- `SEARCH` `{query, limit, offset, filters}` returns `{results, total, mode, relaxed, tookMs}`
+- `SEARCH` `{query, limit, offset, filters}` returns `{results, total, mode, relaxed, tookMs}`. `mode` is `and`, `or`, or `browse` for a filter with no words to search for
 - `RECENT` `{limit}` returns the newest pages
 - `PIN` `{id, pinned}`
 - `FORGET` `{scope: 'page' | 'site' | 'day', id | value}`
@@ -307,6 +307,9 @@ testable without a browser.
   `shared/settings.js`, so no caller can leave a field out.
   `normaliseRule` reads a rule the way it was meant (`https://www.example.com/`
   is example.com), and `path/*` covers the path itself as well as below it.
+  `compileRules` files a list of rules by host, so an address is looked up
+  rather than tried against each of the several hundred rules the categories
+  add up to. The matcher is kept for as long as the list it was made from.
 - **`read-heuristic.js`** decides what counts as read, from dwell, scroll
   depth and length. Short pages are exempt from the scroll requirement,
   because there was nothing to scroll, and so is a PDF, because a PDF tab
@@ -336,12 +339,21 @@ testable without a browser.
 - **`bm25.js`** scoring, with corpus statistics passed in rather than read,
   plus a mild logarithmic recency preference.
 - **`query-parser.js`** bare terms, quoted phrases, `site:`, `before:`/`after:`,
-  and `-word` to exclude a term. Dates are local: a year (`after:2024`), a
-  month, a day, or a small number of days ago.
+  and `-word`, `-"a phrase"` and `-site:` to leave something out. A hyphenated
+  word is left out as the words in a row, not as each of them. Dates are
+  local: a year (`after:2024`), a month, a day, or a small number of days ago.
 - **`snippet.js`** picks the densest window of query terms and expands to
   sentence boundaries. This is what makes a result recognisable at a glance.
 - **`text-fragment.js`** builds the `#:~:text=` URL, following the rules
-  testing established.
+  testing established. A phrase never crosses a line break in the stored text,
+  because that is the edge of a block on the page and a fragment cannot match
+  across one.
+- **`pdf-text.js`** turns the runs pdf.js reports into text. A run ends where
+  the font or the spacing changes, as often inside a word as between two, so
+  they are joined as they come, and a word hyphenated over two lines is put
+  back together.
+- **`omnibox.js`** what the address bar is given to show. Chrome reads it as
+  XML and drops the whole list over one title it cannot parse.
 - **`eviction.js`** the budget: two caps that both apply, pinned pages
   exempt, plus the pace and projection that let the interface say "full
   around March" instead of a percentage, and `clockHold`, which holds off
@@ -352,7 +364,9 @@ testable without a browser.
 
 ## Search pipeline
 
-1. Parse the query.
+1. Parse the query. One with a filter and no words (`site:example.com`) has
+   nothing to look up or rank by: it lists what the filters let through,
+   newest first, and skips to step 4.
 2. Read postings for each term across the buckets that matter.
 3. Intersect with AND semantics by default. If AND returns nothing, fall back to OR and say so in the UI. Half remembered phrases usually contain one wrong word, and a search that returns nothing when four of five terms matched feels broken.
 
@@ -363,7 +377,8 @@ testable without a browser.
    page carrying all three words anywhere in it, which is the shape a half
    remembered query actually has.
 4. Apply everything that decides whether a page is in the answer at all --
-   `site:` (a site and its subdomains), dates, `-word` and quoted phrases --
+   `site:` (a site and its subdomains), dates, everything left out with a
+   hyphen, and quoted phrases --
    to the whole candidate set, from indexes and positions already in memory.
    This has to come before any cut: filtering after the shortlist meant that
    once more than a few hundred pages matched, a site or a date outside the
@@ -653,6 +668,26 @@ where they are loaded, and `planEviction` guards the retention window again
 where it is used. Belt and braces, for the one operation here that cannot be
 undone.
 
+## Where one word ends
+
+What is indexed is words, so the text has to come off the page with its words
+apart, and neither source hands it over that way.
+
+A web page's own text has no separators in it beyond whatever whitespace is in
+the HTML. A page through a minifier has none, and `textContent`, which is what
+Readability reports, returned a list of apples, oranges and pears as one word
+that none of the three would find. `extract.js` walks the article itself
+instead: a new line at the edge of every block, a space between table cells,
+and nothing at the edge of an inline element, so markup in the middle of a word
+does not split it. The new lines are kept, because they also tell a snippet
+where to start and a text fragment where to stop.
+
+A PDF has the opposite problem, pieces of words with real gaps marked between
+them; see `pdf-text.js`.
+
+Pages stored before this keep the text they were stored with, and are put right
+the next time they are read.
+
 ## A page that comes back smaller
 
 The usual revisit is harmless: an article gains a correction, a docs page gains
@@ -844,13 +879,15 @@ src/
     maintenance.js         the sweep, and the numbers the meter shows
   content/
     observer.js            dwell, scroll, password fields; a sensor only
+    extract.js             the article's text, once the worker has said yes
+    highlight.js           scrolls to a passage and marks it, in an open tab
     pdf-fetch.js           the one file with a fetch() call; see THREAT-MODEL.md
   core/                    pure, no chrome.*, fully tested
     capture-policy.js  read-heuristic.js  tokenizer.js  morphology.js
     url-key.js         hash.js            bm25.js      query-parser.js
     snippet.js         text-fragment.js   eviction.js  content-change.js
     index-writer.js    index-reader.js    quote-match.js     pdf-detect.js
-    stemming.js        edit-distance.js
+    stemming.js        edit-distance.js   pdf-text.js        omnibox.js
   db/
     schema.js              stores, indexes, version
     migrations.js          the policy, as code
@@ -888,12 +925,15 @@ Nothing except the service worker writes to the database.
 
 ## Testing
 
-Twenty-four suites. One runs in Node, the rest drive a real Chromium with
+Twenty-seven suites. One runs in Node, the rest drive a real Chromium with
 the extension loaded.
 
 **`npm test`** is the Node suite: every pure module, the store contract
-against `memory-store`, and the relevance harness. No dependencies, about a
-second, runs on every change.
+against `memory-store`, and the relevance harness. No dependencies, about two
+seconds, runs on every change. It also checks that what the content scripts
+have to carry their own copy of, since they cannot import, still matches the
+original: above all the test for a password or card field, which exists in two
+files.
 
 The browser suites need Playwright (`npm install --no-save playwright`):
 
@@ -911,7 +951,10 @@ The browser suites need Playwright (`npm install --no-save playwright`):
 | `test:setup` | the setup flow, including a refused permission |
 | `test:options` | settings, and the export to import round trip |
 | `test:popup` | the current page controls, including strict mode granting |
-| `test:ui` | the search page: typing, filters, sorting, paging, keyboard |
+| `test:ui` | the search page: typing, filters, sorting, paging, keyboard, pinning and forgetting |
+| `test:dwell` | time counted as reading only while the page is in front of somebody |
+| `test:locales` | every page opened in every language, with nothing missing or cut off |
+| `test:a11y` | headings and landmarks, toggles that say their state, forced colours, and a 320px window |
 | `test:adversarial` | awkward content, hostile queries, concurrency, a stopped worker |
 | `test:resilience` | storage deleted underneath, a worker killed mid write, a browser restart |
 | `test:consistency` | randomised churn, then the invariants that must always hold |

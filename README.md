@@ -23,6 +23,11 @@ matched.
   that found nothing at all, prefix matching for the same case, site
   and date filters, sorting, and paging, all of which hold however many
   pages match
+- Anything can be left out of a search as well as put in it: `-word`,
+  `-"a phrase"` and `-site:example.com`. A filter on its own (`site:` or a
+  date) lists everything it lets through, newest first
+- Pin or forget a page from its search result; forgetting takes a second
+  click, because it cannot be undone
 - Jump to passage: a text fragment for a new tab, and a highlight in place
   for a tab already open or a page that renders late
 - Extraction through vendored Readability, injected only into pages that
@@ -59,7 +64,7 @@ matched.
 - A migration policy that is code rather than a paragraph: build the new
   shape alongside the old, verify it, and only then give up the old one, all
   inside one transaction so a failure leaves the archive exactly as it was
-- 314 Node tests and twenty-three browser suites, including
+- 363 Node tests and twenty-six browser suites, including
   extraction against 32 real page snapshots, the page shapes that are not
   articles at all, a resilience suite that deletes the database underneath a
   running extension, a consistency check that churns the index and then
@@ -72,7 +77,7 @@ matched.
 ## Tests
 
 ```
-npm test                              # 314 Node tests, no dependencies, about two seconds
+npm test                              # 363 Node tests, no dependencies, about two seconds
 npm install --no-save playwright      # only needed for the browser suites
 
 npm run test:browser                  # the store contract against real IndexedDB

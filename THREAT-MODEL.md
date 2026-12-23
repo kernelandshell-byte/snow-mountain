@@ -132,7 +132,10 @@ from inside the extension and is a lie you cannot check.
   OAuth callbacks, signed download URLs. Recognised by parameter name
   (including any name ending in `token` or `secret`, which is how Rails,
   GitLab and most frameworks name them), or by a random-looking path segment
-  after a word like `reset` or `verify`, so a key under an unusual name
+  after a word like `reset` or `verify`, in the address itself or in the
+  `#/` route of a single page app. A signed token (a JWT) is recognised by
+  its shape wherever it is, and so is an address with a password in it
+  (`https://name:password@...`). Any other key under an unusual name
   (`?t=`, `/r/<id>`) is missed. A page is filed under its canonical address
   only when that is the same page spelled more tidily (same host and path,
   fewer parameters), and never when one of these checks or your exclusions
