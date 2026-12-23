@@ -43,7 +43,8 @@
   // same-origin frames too, and treats an embedded payment form from a
   // known provider as one, since its fields live in a frame this script
   // cannot see into. Kept identical in observer.js and extract.js, which
-  // cannot share code without a build step.
+  // cannot share code without a build step; test/content-scripts.test.js
+  // fails if they are not.
   const SENSITIVE_AUTOCOMPLETE =
     /(^|\s)(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name)(\s|$)/i;
   const SENSITIVE_NAME =
@@ -117,6 +118,12 @@
     return cachedWords;
   };
 
+  // Reads the page's height, which can cost a layout, on every scroll event of
+  // every page: nothing to spend once this page has been decided.
+  function onScroll() {
+    if (!captured) maxScroll = Math.max(maxScroll, scrollDepth());
+  }
+
   function reset() {
     focusedMs = 0;
     maxScroll = 0;
@@ -138,6 +145,7 @@
     offered = true;
     offers += 1;
     scrollAtOffer = maxScroll;
+    const asked = currentUrl;
     const reply = await chrome.runtime
       .sendMessage({
         type: 'PAGE_CANDIDATE',
@@ -153,6 +161,11 @@
       })
       .catch(() => null);
 
+    // The page changed while the answer was on its way, and the answer is
+    // about the one before. Taken as this page's, it marked an article nobody
+    // had asked about yet as dealt with, and it was never kept.
+    if (currentUrl !== asked) return;
+
     // "Still reading" is not a refusal, so a later tick tries again: soon at
     // first, while the reading thresholds are close, then less and less often.
     if (!reply || (!reply.capture && reply.reason === 'still reading')) {
@@ -163,7 +176,15 @@
     }
   }
 
-  setInterval(() => {
+  const timer = setInterval(() => {
+    // The extension was updated, reloaded or removed while this page was open.
+    // This copy of the script has nobody to report to any more, and would
+    // otherwise go on measuring until the tab is closed.
+    if (!chrome.runtime || !chrome.runtime.id) {
+      clearInterval(timer);
+      window.removeEventListener('scroll', onScroll);
+      return;
+    }
     // An SPA route change is a new page even though nothing navigated, and
     // it is the only thing worth checking once this page has been decided.
     if (pageAddress() !== currentUrl) {
@@ -187,11 +208,5 @@
     if (focusedMs >= FLOOR_MS && focusedMs >= nextOfferAt) offer();
   }, TICK_MS);
 
-  window.addEventListener(
-    'scroll',
-    () => {
-      maxScroll = Math.max(maxScroll, scrollDepth());
-    },
-    { passive: true }
-  );
+  window.addEventListener('scroll', onScroll, { passive: true });
 })();

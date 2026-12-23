@@ -44,7 +44,7 @@ async function observed() {
     Object.defineProperty(document, 'visibilityState', { get: () => (window.__hidden ? 'hidden' : 'visible'), configurable: true });
     document.hasFocus = () => true;
     window.__sent = [];
-    window.chrome = { runtime: { sendMessage: async (message) => { window.__sent.push(message.payload); return { capture: true }; } } };
+    window.chrome = { runtime: { id: "test", sendMessage: async (message) => { window.__sent.push(message.payload); return { capture: true }; } } };
     let tick = null;
     window.setInterval = (callback) => { tick = callback; return 1; };
     window.__tick = () => tick();
