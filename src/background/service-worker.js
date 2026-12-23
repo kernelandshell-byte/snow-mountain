@@ -9,6 +9,8 @@
 
 import { MSG } from '../shared/messages.js';
 import { search } from '../core/index-reader.js';
+import { suggestionFor } from '../core/omnibox.js';
+import { phraseFrom } from '../core/text-fragment.js';
 import { loadSettings, saveSettings } from '../shared/settings.js';
 import { refreshPersistence } from '../shared/persistence.js';
 import { getStore, withStore } from './store-handle.js';
@@ -87,12 +89,12 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   forgetOutcome(tabId);
 });
 
-const escapeXml = (text) =>
-  String(text || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+// The passage behind each suggestion last shown, so choosing one lands on it
+// the way choosing a result on the search page does. A suggestion carries only
+// its address back, and the address bar shows that address, so the passage
+// cannot travel in it. Kept in memory on purpose: if the worker was stopped in
+// between, the page simply opens at the top.
+let suggested = new Map();
 
 chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
   if (!text.trim()) return suggest([]);
@@ -100,14 +102,11 @@ chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
     const store = await getStore();
     const { stemLanguages } = await loadSettings();
     const { results } = await search(text, { store, limit: 6, stemLanguages });
-    suggest(
-      results.map((result) => ({
-        content: result.url,
-        description:
-          '<match>' + escapeXml(result.title || result.url) + '</match> <dim>' +
-          escapeXml(result.domain) + '</dim>',
-      }))
-    );
+    suggested = new Map(results.map((result) => [
+      result.url,
+      result.snippet.ranges.length ? phraseFrom(result.snippet.text, result.snippet.ranges) : null,
+    ]));
+    suggest(results.map(suggestionFor));
   } catch {
     // The address bar is the fastest path into this extension and it is used
     // mid keystroke. An archive that will not open makes it show nothing,
@@ -117,14 +116,17 @@ chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
   }
 });
 
-chrome.omnibox.onInputEntered.addListener(async (text) => {
+chrome.omnibox.onInputEntered.addListener(async (text, disposition) => {
+  // A middle click, or Ctrl and Enter: somebody lining up several to read.
+  const active = disposition !== 'newBackgroundTab';
   // A chosen suggestion arrives as its address. Anything with a space in it is
   // words the person typed, even if it starts with http.
   if (/^https?:\/\/\S+$/.test(text)) {
-    chrome.tabs.create({ url: text });
+    await openResult({ url: text, quote: suggested.get(text) || null, active }).catch(() => {});
     return;
   }
   chrome.tabs.create({
+    active,
     url: chrome.runtime.getURL('src/ui/search/search.html') + '?q=' + encodeURIComponent(text),
   });
 });

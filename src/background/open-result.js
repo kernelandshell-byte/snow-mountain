@@ -40,7 +40,7 @@ export async function runHighlight(tabId, quote, onlyIfUnscrolled) {
 // open on the page needs the highlight script instead. And a fragment does
 // not wait for content that arrives after load, so a new tab that ends up
 // unscrolled gets the same treatment as a second attempt.
-export async function openResult({ url, quote }) {
+export async function openResult({ url, quote, active = true }) {
   // Only ever a web page. The store refuses anything else on the way in,
   // and this is the second lock on the same door.
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return { opened: false };
@@ -54,7 +54,9 @@ export async function openResult({ url, quote }) {
   const tabs = wanted ? await chrome.tabs.query({}).catch(() => []) : [];
   const existing = tabs.filter((tab) => tab.url && urlKey(tab.url) === wanted);
 
-  if (existing.length) {
+  // Asked for in the background, the point is to stay where you are, so an
+  // open copy is left alone rather than brought forward.
+  if (existing.length && active !== false) {
     const tab = existing[0];
     await chrome.tabs.update(tab.id, { active: true });
     await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
@@ -62,7 +64,7 @@ export async function openResult({ url, quote }) {
     return { opened: 'existing', tabId: tab.id, highlighted };
   }
 
-  const tab = await chrome.tabs.create({ url: quote ? fragmentUrl(bare, quote) : bare });
+  const tab = await chrome.tabs.create({ url: quote ? fragmentUrl(bare, quote) : bare, active: active !== false });
   if (!quote) return { opened: 'new', tabId: tab.id, highlighted: false };
 
   // Wait for the load to finish before checking whether the fragment took.
@@ -73,6 +75,13 @@ export async function openResult({ url, quote }) {
       resolve();
     };
     chrome.tabs.onUpdated.addListener(done);
+    // A page out of the cache can finish before the listener is there to hear
+    // it, and then nothing would happen for the full eight seconds.
+    chrome.tabs.get(tab.id).then((now) => {
+      if (now.status === 'complete' && !now.pendingUrl && urlKey(now.url || '') === wanted) {
+        done(tab.id, now);
+      }
+    }).catch(() => {});
     setTimeout(() => {
       chrome.tabs.onUpdated.removeListener(done);
       resolve();

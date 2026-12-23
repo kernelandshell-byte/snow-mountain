@@ -31,6 +31,16 @@ const latePage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><ti
 <script>setTimeout(function(){var p=document.createElement('p');p.id='target';p.textContent=${JSON.stringify(TARGET)};document.getElementById('slot').appendChild(p);},600);</script>
 </body></html>`;
 
+// The passage twice: first in a copy meant for another screen size, which is
+// there in the markup and nowhere on the screen.
+const doubledPage = articlePage.replace('<h1>Fixture</h1>',
+  '<h1>Fixture</h1><div style="display:none"><p id="hidden">' + TARGET + '</p></div>');
+
+// The passage in pieces, the way a page with links and emphasis has it, and
+// with the space between two of them in a text node of its own.
+const piecesPage = articlePage.replace('<p id="target">' + TARGET + '</p>',
+  '<p id="target">Retro <a href="#">fatigue</a> <em>sets in</em> when the <b>same</b> problems are\n      raised every fortnight.</p>');
+
 const context = await chromium.launchPersistentContext('', {
   headless: false,
   viewport: { width: 900, height: 700 },
@@ -49,7 +59,10 @@ await context.route('https://fixture.example/**', (route) => {
   route.fulfill({
     status: 200,
     contentType: 'text/html; charset=utf-8',
-    body: route.request().url().includes('late') ? latePage : articlePage,
+    body: route.request().url().includes('late') ? latePage
+      : route.request().url().includes('doubled') ? doubledPage
+      : route.request().url().includes('pieces') ? piecesPage
+      : articlePage,
   });
 });
 
@@ -109,6 +122,36 @@ await page.close();
 // --- content that arrives after load --------------------------------------
 ({ page, state } = await highlightOn('https://fixture.example/late', TARGET, { waitFor: 900 }));
 check('late rendered content is still found', state.scrollY > 0, state.scrollY);
+await page.close();
+
+// The same page, asked before the passage is there, which is how it goes when
+// a result is opened in a new tab: the load finishes and the page is still
+// putting itself together.
+({ page, state } = await highlightOn('https://fixture.example/late', TARGET));
+check('content not there yet is not found yet', state.scrollY === 0 && !state.highlighted, JSON.stringify(state));
+await page.waitForFunction(() => window.scrollY > 0, null, { timeout: 4000 }).catch(() => {});
+check('and is, once it arrives', await page.evaluate(() => window.scrollY > 0), 'never scrolled');
+await page.close();
+
+// Waiting must never turn into fighting the person reading.
+({ page, state } = await highlightOn('https://fixture.example/late', TARGET));
+await page.evaluate(() => window.scrollTo(0, 120));
+await page.waitForTimeout(2800);
+const afterScroll = await page.evaluate(() => Math.round(window.scrollY));
+check('but not if somebody has scrolled in the meantime', afterScroll === 120, afterScroll);
+await page.close();
+
+// --- the passage among other markup ---------------------------------------
+({ page, state } = await highlightOn('https://fixture.example/doubled', TARGET));
+check('a hidden copy is passed over for the one on screen',
+  state.scrollY > 0 && Math.abs(state.targetTop - state.scrollY) < 600, JSON.stringify(state));
+await page.close();
+({ page, state } = await highlightOn('https://fixture.example/pieces', TARGET));
+const painted = await page.evaluate(() => {
+  const highlight = CSS.highlights.get('reading-archive');
+  return highlight ? [...highlight][0].toString().replace(/\s+/g, ' ') : null;
+});
+check('a passage made of several elements is found whole', painted === TARGET, painted);
 await page.close();
 
 // --- the guard that stops it fighting a text fragment ---------------------

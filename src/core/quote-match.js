@@ -5,29 +5,27 @@
 // Three attempts, in order of how much they trust the stored text:
 //   1. the quote exactly as stored
 //   2. the quote with whitespace and case ignored, which covers reflowed
-//      markup, a changed line break, a capitalised first word
+//      markup, a changed line break, a capitalised first word, and two
+//      paragraphs with nothing between them in the page's own text
 //   3. progressively shorter openings of the quote, which covers an edited
 //      sentence whose beginning survived
 
 const MIN_WORDS = 4;
 
-// Collapses runs of whitespace and lowercases, keeping a map back to the
-// original offsets so a match can be reported in the caller's coordinates.
+// Drops whitespace and lowercases, keeping a map back to the original offsets
+// so a match can be reported in the caller's coordinates. Dropped rather than
+// collapsed: whether two pieces of a page have a space between them depends on
+// how its HTML happens to be written, and is not something to fail over.
 function normalise(text) {
   const chars = [];
   const map = [];
-  let lastWasSpace = false;
   for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (/\s/.test(char)) {
-      if (lastWasSpace || chars.length === 0) continue;
-      chars.push(' ');
+    if (/\s/.test(text[i])) continue;
+    // One character can lowercase to two, and every one of them needs its
+    // place in the map or everything after it is reported a letter off.
+    for (const unit of text[i].toLowerCase().split('')) {
+      chars.push(unit);
       map.push(i);
-      lastWasSpace = true;
-    } else {
-      chars.push(char.toLowerCase());
-      map.push(i);
-      lastWasSpace = false;
     }
   }
   return { text: chars.join(''), map };
@@ -40,7 +38,7 @@ export function locateQuote(haystack, quote) {
   if (exact !== -1) return { start: exact, end: exact + quote.length, how: 'exact' };
 
   const hay = normalise(haystack);
-  const needle = normalise(quote).text.trim();
+  const needle = normalise(quote).text;
   if (!needle) return null;
 
   const loose = hay.text.indexOf(needle);
@@ -54,9 +52,9 @@ export function locateQuote(haystack, quote) {
 
   // The sentence was edited. Its opening is the part most likely to survive,
   // so try shorter and shorter openings before giving up.
-  const words = needle.split(' ');
+  const words = quote.split(/\s+/).map((word) => normalise(word).text).filter(Boolean);
   for (let length = words.length - 1; length >= MIN_WORDS; length--) {
-    const partial = words.slice(0, length).join(' ');
+    const partial = words.slice(0, length).join('');
     const found = hay.text.indexOf(partial);
     if (found !== -1) {
       return {

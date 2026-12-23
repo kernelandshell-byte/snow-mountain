@@ -39,3 +39,15 @@ test('handles empty input without throwing', () => {
   assert.equal(locateQuote(page, ''), null);
   assert.equal(locateQuote(page, null), null);
 });
+
+test('a space the page does not have, or has too many of, makes no difference', () => {
+  const glued = 'Season summary.Retro fatigue sets in when the sameproblems are raised.';
+  const hit = locateQuote(glued, 'Retro fatigue sets in when the same problems are');
+  assert.equal(glued.slice(hit.start, hit.end), 'Retro fatigue sets in when the sameproblems are');
+});
+
+test('a letter that lowercases to two does not shift what follows', () => {
+  const text = '\u0130stanbul \u0130zmir and the long road to the coast in winter';
+  const hit = locateQuote(text, 'and THE long road to the coast');
+  assert.equal(text.slice(hit.start, hit.end), 'and the long road to the coast');
+});

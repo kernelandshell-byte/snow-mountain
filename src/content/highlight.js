@@ -17,40 +17,39 @@
   delete window.__readingArchiveOnlyIfUnscrolled;
   if (!quote) return;
 
-  // The fragment already did the job, so leave the page where it is.
-  if (onlyIfUnscrolled && window.scrollY > 0) return;
-
   const MIN_WORDS = 4;
 
+  // normalise and locateQuote are kept in step with src/core/quote-match.js,
+  // which is where they are tested. A content script cannot import it without
+  // a build step; test/content-scripts.test.js fails if the two drift apart.
+
+  // Drops whitespace and lowercases, keeping a map back to the original offsets
+  // so a match can be reported in the caller's coordinates. Dropped rather than
+  // collapsed: whether two pieces of a page have a space between them depends on
+  // how its HTML happens to be written, and is not something to fail over.
   function normalise(text) {
     const chars = [];
     const map = [];
-    let lastWasSpace = false;
     for (let i = 0; i < text.length; i++) {
-      const char = text[i];
-      if (/\s/.test(char)) {
-        if (lastWasSpace || chars.length === 0) continue;
-        chars.push(' ');
+      if (/\s/.test(text[i])) continue;
+      // One character can lowercase to two, and every one of them needs its
+      // place in the map or everything after it is reported a letter off.
+      for (const unit of text[i].toLowerCase().split('')) {
+        chars.push(unit);
         map.push(i);
-        lastWasSpace = true;
-      } else {
-        chars.push(char.toLowerCase());
-        map.push(i);
-        lastWasSpace = false;
       }
     }
     return { text: chars.join(''), map };
   }
 
-  // Kept in step with src/core/quote-match.js, which is where this logic is
-  // tested. A content script cannot import it without a build step.
-  function locateQuote(haystack, needleText) {
-    if (!haystack || !needleText) return null;
-    const exact = haystack.indexOf(needleText);
-    if (exact !== -1) return { start: exact, end: exact + needleText.length };
+  function locateQuote(haystack, quote) {
+    if (!haystack || !quote) return null;
+
+    const exact = haystack.indexOf(quote);
+    if (exact !== -1) return { start: exact, end: exact + quote.length, how: 'exact' };
 
     const hay = normalise(haystack);
-    const needle = normalise(needleText).text.trim();
+    const needle = normalise(quote).text;
     if (!needle) return null;
 
     const loose = hay.text.indexOf(needle);
@@ -58,74 +57,109 @@
       return {
         start: hay.map[loose],
         end: hay.map[Math.min(loose + needle.length - 1, hay.map.length - 1)] + 1,
+        how: 'loose',
       };
     }
 
-    const words = needle.split(' ');
+    // The sentence was edited. Its opening is the part most likely to survive,
+    // so try shorter and shorter openings before giving up.
+    const words = quote.split(/\s+/).map((word) => normalise(word).text).filter(Boolean);
     for (let length = words.length - 1; length >= MIN_WORDS; length--) {
-      const found = hay.text.indexOf(words.slice(0, length).join(' '));
+      const partial = words.slice(0, length).join('');
+      const found = hay.text.indexOf(partial);
       if (found !== -1) {
-        const partialLength = words.slice(0, length).join(' ').length;
         return {
           start: hay.map[found],
-          end: hay.map[Math.min(found + partialLength - 1, hay.map.length - 1)] + 1,
+          end: hay.map[Math.min(found + partial.length - 1, hay.map.length - 1)] + 1,
+          how: 'partial',
         };
       }
     }
+
     return null;
   }
 
   // Flatten the visible text, remembering which node each character came
-  // from, so an offset in the flattened string can become a DOM Range.
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-      const parent = node.parentElement;
-      if (!parent) return NodeFilter.FILTER_REJECT;
-      const tag = parent.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') return NodeFilter.FILTER_REJECT;
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
+  // from, so an offset in the flattened string can become a DOM Range. Text
+  // that is not on screen is left out: many pages carry a second copy of
+  // themselves for another screen size, and scrolling to that one goes nowhere.
+  function find() {
+    if (!document.body) return null;
+    const shown = new Map();
+    const isShown = (element) => {
+      if (!shown.has(element)) {
+        shown.set(element, !element.checkVisibility || element.checkVisibility());
+      }
+      return shown.get(element);
+    };
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!node.nodeValue || !parent) return NodeFilter.FILTER_REJECT;
+        const tag = parent.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') return NodeFilter.FILTER_REJECT;
+        return isShown(parent) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      },
+    });
 
-  const pieces = [];
-  const nodes = [];
-  let total = 0;
-  let node = walker.nextNode();
-  while (node) {
-    pieces.push(node.nodeValue);
-    nodes.push({ node, start: total, end: total + node.nodeValue.length });
-    total += node.nodeValue.length;
-    node = walker.nextNode();
+    const pieces = [];
+    const nodes = [];
+    let total = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      pieces.push(node.nodeValue);
+      nodes.push({ node, start: total, end: total + node.nodeValue.length });
+      total += node.nodeValue.length;
+    }
+
+    const hit = locateQuote(pieces.join(''), quote);
+    if (!hit) return null;
+    const startNode = nodes.find((entry) => hit.start >= entry.start && hit.start < entry.end);
+    const endNode = nodes.find((entry) => hit.end > entry.start && hit.end <= entry.end) ||
+      nodes[nodes.length - 1];
+    if (!startNode || !endNode) return null;
+
+    const range = document.createRange();
+    range.setStart(startNode.node, hit.start - startNode.start);
+    range.setEnd(endNode.node, Math.min(hit.end - endNode.start, endNode.node.nodeValue.length));
+    return range;
   }
 
-  const hit = locateQuote(pieces.join(''), quote);
-  if (!hit) return;
+  function show(range) {
+    const target = range.startContainer.parentElement;
+    if (target && target.scrollIntoView) {
+      target.scrollIntoView({ block: 'center', behavior: 'auto' });
+    }
 
-  const startNode = nodes.find((entry) => hit.start >= entry.start && hit.start < entry.end);
-  const endNode = nodes.find((entry) => hit.end > entry.start && hit.end <= entry.end) ||
-    nodes[nodes.length - 1];
-  if (!startNode || !endNode) return;
+    // Paint it, without touching the document's own nodes.
+    if (window.CSS && CSS.highlights && window.Highlight) {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync('::highlight(reading-archive){background:#fde68a;color:#0b0b0c}');
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      const highlight = new Highlight(range);
+      CSS.highlights.set('reading-archive', highlight);
 
-  const range = document.createRange();
-  range.setStart(startNode.node, hit.start - startNode.start);
-  range.setEnd(endNode.node, Math.min(hit.end - endNode.start, endNode.node.nodeValue.length));
-
-  const target = range.startContainer.parentElement;
-  if (target && target.scrollIntoView) {
-    target.scrollIntoView({ block: 'center', behavior: 'auto' });
+      setTimeout(() => {
+        // A second result opened on this page has painted its own by now.
+        if (CSS.highlights.get('reading-archive') === highlight) CSS.highlights.delete('reading-archive');
+        document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
+      }, 6000);
+    }
   }
 
-  // Paint it, without touching the document's own nodes.
-  if (window.CSS && CSS.highlights && window.Highlight) {
-    const sheet = new CSSStyleSheet();
-    sheet.replaceSync('::highlight(reading-archive){background:#fde68a;color:inherit}');
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-    CSS.highlights.set('reading-archive', new Highlight(range));
-
-    setTimeout(() => {
-      CSS.highlights.delete('reading-archive');
-      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
-    }, 6000);
-  }
+  // Many pages are still an empty shell when they say they have loaded, so
+  // the passage gets a few seconds to arrive. Given up the moment the page
+  // moves: either the fragment did the job, or somebody has started reading,
+  // and pulling the page out from under them is worse than not finding it.
+  const WAITS_MS = [400, 800, 1500, 2500];
+  const run = (window.__readingArchiveRun || 0) + 1;
+  window.__readingArchiveRun = run;
+  const startedAt = window.scrollY;
+  const attempt = (tries) => {
+    if (window.__readingArchiveRun !== run) return;
+    if (tries === 0 ? onlyIfUnscrolled && window.scrollY > 0 : window.scrollY !== startedAt) return;
+    const range = find();
+    if (range) show(range);
+    else if (tries < WAITS_MS.length) setTimeout(() => attempt(tries + 1), WAITS_MS[tries]);
+  };
+  attempt(0);
 })();
