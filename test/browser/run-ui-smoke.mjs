@@ -248,6 +248,91 @@ const exactNote = await page.textContent('#meta');
 check('a word that matches on its own is searched exactly',
   !/matched/.test(exactNote), exactNote);
 
+// ---------------------------------------------------------------------------
+// A filter with nothing to search for lists what it lets through, newest
+// first. There is nothing to rank by, so the switch that offers to goes away.
+
+await page.fill('#q', 'site:metricsdesk.example');
+await settled(page, 'metricsdesk.example');
+await page.waitForFunction(() => document.querySelector('.sort').hidden, null, { timeout: 3000 }).catch(() => {});
+const browsed = await page.$$eval('article .source', (nodes) => nodes.map((n) => n.textContent.split('·')[0].trim()));
+check('a site on its own lists what was read there',
+  browsed.length > 0 && browsed.every((d) => d.endsWith('metricsdesk.example')), JSON.stringify(browsed));
+check('and does not offer to sort by a match there is none of', !(await page.isVisible('.sort')), 'the sort switch was visible');
+
+// Nothing matched, so there is no passage to quote: it opens at the top.
+await page.evaluate(() => { window.__opened.length = 0; });
+await page.click('article h2 a');
+await page.waitForTimeout(150);
+const openedPlain = await page.evaluate(() => window.__opened);
+check('a page found by its site opens without a made up passage',
+  openedPlain.length === 1 && openedPlain[0].quote === null, JSON.stringify(openedPlain));
+
+// ---------------------------------------------------------------------------
+// Forgetting one page from its result. Two clicks, because it cannot be
+// undone and the button beside it does the opposite.
+
+await page.fill('#q', 'the');
+await page.waitForFunction(() => !document.querySelector('.sort').hidden && document.querySelectorAll('article').length > 2, null, { timeout: 4000 });
+const titles = () => page.$$eval('article h2', (nodes) => nodes.map((n) => n.textContent));
+const pagesNow = () => page.evaluate(async () => (await chrome.runtime.sendMessage({ type: 'STATS' })).docCount);
+const titlesBefore = await titles();
+const storedBefore = await pagesNow();
+const metaBefore = Number((await page.textContent('#meta')).match(/\d+/)[0]);
+
+await page.hover('article >> nth=1');
+await page.click('.forget >> nth=1');
+check('the first click only asks', (await page.textContent('.forget >> nth=1')) === 'Click again', await page.textContent('.forget >> nth=1'));
+check('and deletes nothing', (await pagesNow()) === storedBefore, await pagesNow());
+
+await page.hover('article >> nth=2');
+await page.click('.forget >> nth=2');
+check('asking about another one withdraws the first',
+  (await page.textContent('.forget >> nth=1')) === 'Forget' && (await page.textContent('.forget >> nth=2')) === 'Click again',
+  JSON.stringify(await page.$$eval('.forget', (nodes) => nodes.map((n) => n.textContent))));
+
+await page.click('.forget >> nth=2');
+await page.waitForFunction((count) => document.querySelectorAll('article').length === count, titlesBefore.length - 1, { timeout: 4000 }).catch(() => {});
+const titlesAfter = await titles();
+check('the second click takes that page out and leaves the rest where they were',
+  JSON.stringify(titlesAfter) === JSON.stringify(titlesBefore.filter((_, i) => i !== 2)), JSON.stringify({ titlesBefore, titlesAfter }));
+check('it is really gone from the archive', (await pagesNow()) === storedBefore - 1, await pagesNow());
+check('the count above the results follows',
+  Number((await page.textContent('#meta')).match(/\d+/)[0]) === metaBefore - 1, await page.textContent('#meta'));
+check('and the keyboard is back in the search box',
+  await page.evaluate(() => document.activeElement.id === 'q'), await page.evaluate(() => document.activeElement.tagName));
+
+// A failure has to look like one: a page that is still there must never be
+// taken off the screen as though it had gone.
+await page.evaluate(() => {
+  const working = chrome.runtime.sendMessage;
+  chrome.runtime.sendMessage = (message) =>
+    message && message.type === 'FORGET' ? Promise.resolve({ error: 'no' }) : working(message);
+  window.__mend = () => { chrome.runtime.sendMessage = working; };
+});
+await page.hover('article >> nth=0');
+await page.click('.forget >> nth=0');
+await page.click('.forget >> nth=0');
+await page.waitForTimeout(150);
+check('a page that could not be deleted stays, and the button says so',
+  (await titles()).length === titlesAfter.length && /Not deleted/.test(await page.textContent('.forget >> nth=0')),
+  await page.textContent('.forget >> nth=0'));
+await page.evaluate(() => window.__mend());
+
+// The next page failing to arrive is no reason to take away this one.
+await page.fill('#q', 'the');
+await page.waitForTimeout(300);
+const kept = (await titles()).length;
+await page.evaluate(() => {
+  const working = chrome.runtime.sendMessage;
+  chrome.runtime.sendMessage = (message) =>
+    message && message.type === 'SEARCH' && message.payload.offset ? Promise.resolve({ error: 'no' }) : working(message);
+  document.getElementById('more').hidden = false;
+  document.getElementById('more').click();
+});
+await page.waitForTimeout(200);
+check('a failed "show more" leaves the results that are there', (await titles()).length === kept && kept > 0, (await titles()).length);
+
 // Escape clears
 await page.fill('#q', 'retro fatigue');
 await page.waitForTimeout(300);

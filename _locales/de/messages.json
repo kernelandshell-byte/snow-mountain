@@ -724,6 +724,26 @@
   "search_pin_title": {
     "message": "Angeheftete Seiten werden nie entfernt, um Platz zu schaffen"
   },
+  "search_forget": {
+    "message": "Vergessen"
+  },
+  "search_forget_title": {
+    "message": "Die gespeicherte Kopie dieser Seite löschen"
+  },
+  "search_forget_confirm": {
+    "message": "Noch einmal klicken"
+  },
+  "search_forgotten": {
+    "message": "Vergessen: $title$",
+    "placeholders": {
+      "title": {
+        "content": "$1"
+      }
+    }
+  },
+  "search_forget_failed": {
+    "message": "Nicht gelöscht. Erneut versuchen"
+  },
   "search_announce": {
     "message": "$n$ von $total$: $title$, $domain$",
     "placeholders": {

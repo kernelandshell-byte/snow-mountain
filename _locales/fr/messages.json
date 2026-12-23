@@ -724,6 +724,26 @@
   "search_pin_title": {
     "message": "Les pages épinglées ne sont jamais supprimées pour faire de la place"
   },
+  "search_forget": {
+    "message": "Oublier"
+  },
+  "search_forget_title": {
+    "message": "Supprimer la copie enregistrée de cette page"
+  },
+  "search_forget_confirm": {
+    "message": "Cliquez à nouveau"
+  },
+  "search_forgotten": {
+    "message": "Oubliée : $title$",
+    "placeholders": {
+      "title": {
+        "content": "$1"
+      }
+    }
+  },
+  "search_forget_failed": {
+    "message": "Non supprimée. Réessayer"
+  },
   "search_announce": {
     "message": "$n$ sur $total$ : $title$, $domain$",
     "placeholders": {

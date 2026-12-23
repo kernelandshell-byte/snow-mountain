@@ -130,7 +130,7 @@ article a { color: var(--fg); text-decoration: none; transition: color .12s ease
 article a:hover { color: var(--accent); }
 
 .source {
-  color: var(--faint); margin: 0 0 10px;
+  color: var(--faint); margin: 0 0 10px; padding-right: 120px;
   font: 500 var(--t-micro)/1.4 var(--mono); text-transform: uppercase; letter-spacing: .09em;
   overflow-wrap: anywhere;
 }
@@ -144,19 +144,26 @@ article a:hover { color: var(--accent); }
 
 /* The pin is a promise, not a decoration: a pinned page is the one thing
    eviction may never touch. So it stays out of the way until the row is in
-   play, and is unmistakable once it is on. */
-.pin {
+   play, and is unmistakable once it is on. Forget sits under it, level with
+   the site name, where there is room without narrowing the title. */
+.pin, .forget {
   position: absolute; top: 18px; right: 16px;
   border: 1px solid var(--line-strong); background: var(--surface);
   color: var(--fg); font-size: var(--t-small); font-weight: 600;
   padding: 4px 12px; border-radius: 999px;
   opacity: 0; transition: opacity .12s ease, background-color .12s ease, color .12s ease;
 }
-article:hover .pin,
-article.selected .pin,
-.pin:focus-visible,
+.forget { top: 50px; border-color: transparent; background: transparent; color: var(--muted); }
+article:hover .pin, article:hover .forget,
+article.selected .pin, article.selected .forget,
+.pin:focus-visible, .forget:focus-visible,
+.forget[data-armed="yes"], .forget:disabled,
 .pin[aria-pressed="true"] { opacity: 1; }
 .pin:hover { border-color: var(--fg); }
+.forget:hover { color: var(--danger); border-color: var(--danger); background: var(--surface); }
+.forget[data-armed="yes"] { color: var(--danger); border-color: var(--danger); background: var(--surface); }
+/* With no pointer to hover with there would be nothing to reveal them. */
+@media (hover: none) { .pin, .forget { opacity: 1; } }
 .pin[aria-pressed="true"] {
   color: var(--accent-fg); border-color: var(--accent);
   background: var(--accent);
@@ -187,6 +194,8 @@ article.selected .pin,
 .recent-item h2 { font-size: var(--t-lead); margin-bottom: 6px; }
 .recent-item .snippet:empty { display: none; }
 .recent-item .source { margin-bottom: 0; }
+.recent-item .pin { top: 9px; }
+.recent-item .forget { top: 40px; }
 
 .more {
   display: block; margin: 28px auto 0; font-size: var(--t-meta); font-weight: 600;
@@ -216,7 +225,9 @@ footer.wrap {
   article::before { left: 10px; top: 20px; }
   article h2 { padding-right: 0; font-size: var(--t-lead); }
   .empty strong { font-size: 30px; }
-  .pin { position: static; opacity: 1; display: inline-block; margin: 10px 0 0; }
+  .source { padding-right: 0; }
+  .pin, .forget { position: static; opacity: 1; display: inline-block; margin: 10px 0 0; }
+  .forget { margin-left: 4px; }
   footer.wrap { display: none; }
   body { padding-bottom: 20px; }
 }

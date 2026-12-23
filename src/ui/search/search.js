@@ -17,6 +17,7 @@ const siteSelect = document.getElementById('site');
 const whenSelect = document.getElementById('when');
 const moreButton = document.getElementById('more');
 const sentinel = document.getElementById('sentinel');
+const sortGroup = document.querySelector('.sort');
 
 // The worker can answer with an error, and the message itself can fail if
 // the worker is being restarted. Neither should leave a blank page with no
@@ -29,8 +30,15 @@ const ask = (type, payload) =>
 let rows = [];
 let selected = 0;
 let sequence = 0;
-let loading = false;
-let state = { site: '', days: '', sort: 'relevance', total: 0, hasMore: false };
+// The search being waited for, by its place in the sequence. A plain flag was
+// cleared by whichever reply came first, an abandoned one included, and the
+// scroll observer then asked for a second page of a search still running.
+let waitingFor = 0;
+const loading = () => waitingFor === sequence && waitingFor !== 0;
+let state = { site: '', days: '', sort: 'relevance', hasMore: false };
+// The last answer, so the line above the results can be redrawn when one of
+// them is forgotten without searching again.
+let shown = null;
 
 const escapeHtml = (text) =>
   String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -59,10 +67,10 @@ function highlight(text, ranges) {
 
 function cardFor(row, index) {
   return (
-    // The pin comes last in the markup and is lifted into the corner by CSS.
-    // On a narrow window it stays where it is, after the result rather than
-    // ahead of its own title, which is also the order anything reading this
-    // aloud should hear it in.
+    // The two buttons come last in the markup and are lifted into the corner
+    // by CSS. On a narrow window they stay where they are, after the result
+    // rather than ahead of its own title, which is also the order anything
+    // reading this aloud should hear them in.
     '<article class="' + (index === selected ? 'selected' : '') + (row.recent ? ' recent-item' : '') +
     '" data-index="' + index + '">' +
     // A real address, so a middle click, a ctrl click, "copy link" and the
@@ -75,6 +83,8 @@ function cardFor(row, index) {
     '<button class="pin" data-pin="' + index + '" aria-pressed="' + (row.pinned ? 'true' : 'false') + '"' +
     ' title="' + escapeHtml(t('search_pin_title')) + '">' +
     escapeHtml(row.pinned ? t('search_pinned') : t('search_pin')) + '</button>' +
+    '<button class="forget" data-forget="' + index + '" title="' + escapeHtml(t('search_forget_title')) + '">' +
+    escapeHtml(t('search_forget')) + '</button>' +
     '</article>'
   );
 }
@@ -133,6 +143,8 @@ async function run({ append = false } = {}) {
   const query = input.value;
   if (!query.trim()) {
     rows = [];
+    shown = null;
+    state.hasMore = false;
     filters.hidden = true;
     moreButton.hidden = true;
     meta.textContent = '';
@@ -142,19 +154,27 @@ async function run({ append = false } = {}) {
   }
 
   const mine = ++sequence;
-  loading = true;
+  waitingFor = mine;
   const result = await ask(MSG.SEARCH, {
     query,
     limit: PAGE_SIZE,
     offset: append ? rows.length : 0,
     filters: filterPayload(),
   });
-  loading = false;
   // A slower earlier query must never overwrite a newer one's results.
   if (mine !== sequence) return;
+  waitingFor = 0;
 
   if (!result || result.error || !Array.isArray(result.results)) {
+    // Failing to fetch the next page is no reason to take away the ones
+    // already on screen. The button stays, to ask again.
+    if (append && rows.length) {
+      meta.textContent = t('search_unavailable_title');
+      return;
+    }
     rows = [];
+    shown = null;
+    state.hasMore = false;
     filters.hidden = true;
     moreButton.hidden = true;
     meta.textContent = '';
@@ -162,7 +182,7 @@ async function run({ append = false } = {}) {
     return;
   }
 
-  state.total = result.total;
+  shown = result;
   state.hasMore = result.hasMore;
 
   if (append) {
@@ -179,6 +199,9 @@ async function run({ append = false } = {}) {
   renderMeta(result);
   renderSites(result.domains || []);
   filters.hidden = rows.length === 0 && !state.site && !state.days;
+  // A search for a site or a date alone has nothing to rank by, so it comes
+  // back newest first whichever way the switch is set.
+  sortGroup.hidden = result.mode === 'browse';
   moreButton.hidden = !state.hasMore;
 }
 
@@ -225,13 +248,14 @@ function select(next) {
 
 // The worker decides how to open it: a text fragment for a fresh tab, the
 // highlight script for a tab already sitting on the page. All this page has
-// to do is say which passage matched.
+// to do is say which passage matched, and only when one did: a page found by
+// its title or its site opens at the top like any other link.
 function open(index) {
   const row = rows[index];
   if (!row) return;
   ask(MSG.OPEN_RESULT, {
     url: row.url,
-    quote: phraseFrom(row.snippet.text, row.snippet.ranges),
+    quote: row.snippet.ranges.length ? phraseFrom(row.snippet.text, row.snippet.ranges) : null,
   });
 }
 
@@ -259,7 +283,7 @@ input.addEventListener('keydown', (event) => {
 siteSelect.addEventListener('change', () => { state.site = siteSelect.value; run(); });
 whenSelect.addEventListener('change', () => { state.days = whenSelect.value; run(); });
 
-document.querySelector('.sort').addEventListener('click', (event) => {
+sortGroup.addEventListener('click', (event) => {
   const button = event.target.closest('[data-sort]');
   if (!button || button.dataset.sort === state.sort) return;
   state.sort = button.dataset.sort;
@@ -275,7 +299,7 @@ moreButton.addEventListener('click', () => run({ append: true }));
 // Loading the next page on scroll, with the button as the fallback for
 // anyone who prefers to ask for it.
 new IntersectionObserver((entries) => {
-  if (entries[0].isIntersecting && state.hasMore && !loading) run({ append: true });
+  if (entries[0].isIntersecting && state.hasMore && !loading()) run({ append: true });
 }).observe(sentinel);
 
 list.addEventListener('click', async (event) => {
@@ -297,9 +321,72 @@ list.addEventListener('click', async (event) => {
     if (done !== true) return;
     row.pinned = next;
     pinTarget.setAttribute('aria-pressed', next ? 'true' : 'false');
-    pinTarget.textContent = next ? 'Pinned' : 'Pin';
+    pinTarget.textContent = next ? t('search_pinned') : t('search_pin');
+    return;
   }
+  const forgetTarget = event.target.closest('[data-forget]');
+  if (forgetTarget) await forgetFrom(forgetTarget);
 });
+
+// Forgetting deletes the page for good, and the button sits next to one that
+// does the opposite, so it takes two clicks, the way every other button here
+// that cannot be undone does.
+let disarm = null;
+
+async function forgetFrom(button) {
+  const row = rows[Number(button.dataset.forget)];
+  if (!row) return;
+
+  if (button.dataset.armed !== 'yes') {
+    if (disarm) disarm();
+    button.dataset.armed = 'yes';
+    button.textContent = t('search_forget_confirm');
+    announcer.textContent = t('search_forget_confirm');
+    const timer = setTimeout(() => disarm && disarm(), 4000);
+    disarm = () => {
+      clearTimeout(timer);
+      disarm = null;
+      button.dataset.armed = '';
+      button.textContent = t('search_forget');
+    };
+    return;
+  }
+
+  disarm();
+  button.disabled = true;
+  const result = await ask(MSG.FORGET, { scope: 'page', id: row.id });
+  if (!result || result.error) {
+    // Said on the button. Somebody who believes a page is gone when it is
+    // not has been told the one thing this must never get wrong.
+    button.disabled = false;
+    button.textContent = t('search_forget_failed');
+    announcer.textContent = t('search_forget_failed');
+    return;
+  }
+
+  announcer.textContent = t('search_forgotten', row.title || row.url);
+  input.focus();
+  const at = rows.indexOf(row);
+  if (at === -1 || row.recent || !shown) {
+    // The list was replaced while this was being deleted, or it is the
+    // recent one, which has another page to move up into the gap.
+    run();
+    return;
+  }
+  // Taken out in place, so the pages already loaded and the scroll position
+  // stay where they were. Anything still in flight was counted from the old
+  // list and would skip a result, so it is abandoned.
+  sequence += 1;
+  rows.splice(at, 1);
+  shown = { ...shown, total: Math.max(0, shown.total - 1), tookMs: undefined };
+  if (!rows.length) {
+    run();
+    return;
+  }
+  selected = Math.min(selected, rows.length - 1);
+  list.innerHTML = rows.map(cardFor).join('');
+  renderMeta(shown);
+}
 
 const initial = new URLSearchParams(location.search).get('q');
 if (initial) input.value = initial;

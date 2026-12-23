@@ -724,6 +724,26 @@
   "search_pin_title": {
     "message": "Vastgepinde pagina’s worden nooit verwijderd om ruimte te maken"
   },
+  "search_forget": {
+    "message": "Vergeten"
+  },
+  "search_forget_title": {
+    "message": "De opgeslagen kopie van deze pagina verwijderen"
+  },
+  "search_forget_confirm": {
+    "message": "Klik nogmaals"
+  },
+  "search_forgotten": {
+    "message": "Vergeten: $title$",
+    "placeholders": {
+      "title": {
+        "content": "$1"
+      }
+    }
+  },
+  "search_forget_failed": {
+    "message": "Niet verwijderd. Probeer opnieuw"
+  },
   "search_announce": {
     "message": "$n$ van $total$: $title$, $domain$",
     "placeholders": {

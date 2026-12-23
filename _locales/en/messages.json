@@ -867,6 +867,31 @@
     "message": "Pinned pages are never removed to make room",
     "description": "Tooltip on the Pin button."
   },
+  "search_forget": {
+    "message": "Forget",
+    "description": "Button on a search result that deletes the saved copy of that page. Short."
+  },
+  "search_forget_title": {
+    "message": "Delete the saved copy of this page",
+    "description": "Tooltip on the Forget button."
+  },
+  "search_forget_confirm": {
+    "message": "Click again",
+    "description": "The Forget button after the first click: it asks for a second click. Short, it has to fit the same button."
+  },
+  "search_forgotten": {
+    "message": "Forgotten: $title$",
+    "placeholders": {
+      "title": {
+        "content": "$1"
+      }
+    },
+    "description": "Read aloud by a screen reader once a page has been deleted. $title$ is the title of the page."
+  },
+  "search_forget_failed": {
+    "message": "Not deleted. Try again",
+    "description": "The Forget button when the page could not be deleted. Short, it has to fit the same button."
+  },
   "search_announce": {
     "message": "$n$ of $total$: $title$, $domain$",
     "placeholders": {

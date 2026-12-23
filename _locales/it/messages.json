@@ -724,6 +724,26 @@
   "search_pin_title": {
     "message": "Le pagine fissate non vengono mai rimosse per fare spazio"
   },
+  "search_forget": {
+    "message": "Dimentica"
+  },
+  "search_forget_title": {
+    "message": "Elimina la copia salvata di questa pagina"
+  },
+  "search_forget_confirm": {
+    "message": "Fai di nuovo clic"
+  },
+  "search_forgotten": {
+    "message": "Dimenticata: $title$",
+    "placeholders": {
+      "title": {
+        "content": "$1"
+      }
+    }
+  },
+  "search_forget_failed": {
+    "message": "Non eliminata. Riprova"
+  },
   "search_announce": {
     "message": "$n$ di $total$: $title$, $domain$",
     "placeholders": {

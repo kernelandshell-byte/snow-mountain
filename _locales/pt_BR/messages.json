@@ -724,6 +724,26 @@
   "search_pin_title": {
     "message": "Páginas fixadas nunca são removidas para dar espaço"
   },
+  "search_forget": {
+    "message": "Esquecer"
+  },
+  "search_forget_title": {
+    "message": "Excluir a cópia salva desta página"
+  },
+  "search_forget_confirm": {
+    "message": "Clique de novo"
+  },
+  "search_forgotten": {
+    "message": "Esquecida: $title$",
+    "placeholders": {
+      "title": {
+        "content": "$1"
+      }
+    }
+  },
+  "search_forget_failed": {
+    "message": "Não foi excluída. Tente de novo"
+  },
   "search_announce": {
     "message": "$n$ de $total$: $title$, $domain$",
     "placeholders": {
