@@ -124,7 +124,9 @@ async function renderPage() {
       ? t('popup_kept_visits', when, formatNumber(status.kept.visitCount))
       : t('popup_kept', when));
     button(t('popup_forget'), '', async () => {
-      await ask(MSG.FORGET, { scope: 'page', id: status.kept.id });
+      // Drawn again from what the archive says, so a page that could not be
+      // deleted is still shown as kept.
+      await ask(MSG.FORGET, { scope: 'page', id: status.kept.id }).catch(() => null);
       await renderPage();
     });
     neverKeepButton(status.domain);
@@ -274,7 +276,9 @@ async function settle() {
   setStatus(t('popup_still_working'), true);
 }
 
-await renderPage();
+// Not waited for here. Everything below is about the archive rather than this
+// page, and used to sit blank until this had been answered.
+const pageDrawn = renderPage();
 
 // --- everything else ------------------------------------------------------
 
@@ -316,7 +320,9 @@ function recentMarkup(pages) {
     return pages
       .map((page) => {
         const link = document.createElement('a');
-        link.href = '#';
+        // A real address, for a middle click and the status bar. The store
+        // only holds web pages, and this makes sure of it.
+        link.href = /^https?:/i.test(page.url) ? page.url : '#';
         link.dataset.url = page.url;
         link.textContent = page.title || page.url;
         return '<li>' + link.outerHTML + '</li>';
@@ -336,6 +342,7 @@ byId('recent').innerHTML = recentMarkup(recent);
 byId('recent').addEventListener('click', (event) => {
   const link = event.target.closest('[data-url]');
   if (!link) return;
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   chrome.tabs.create({ url: link.dataset.url });
   window.close();
@@ -347,3 +354,5 @@ pause.addEventListener('click', async () => {
   await ask(MSG.SETTINGS_SET, { pausedUntil: stats && stats.paused ? 0 : Date.now() + 3600000 });
   window.close();
 });
+
+await pageDrawn;

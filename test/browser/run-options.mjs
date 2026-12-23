@@ -99,6 +99,19 @@ check('rules that match nothing kept say nothing', await page.isHidden('#rulesMa
 // A custom rule only removes saved pages when asked, since it is saved while
 // it is still being typed.
 await keep('https://www.example.com/private/notes');
+// A rule typed just before the tab is closed. The pause it waits for never
+// comes, and it used to be lost, with the site still being saved.
+{
+  const hurried = await context.newPage();
+  await hurried.goto('chrome-extension://' + extensionId + '/src/ui/options/options.html');
+  await hurried.waitForFunction(() => document.getElementById('usage').textContent.length > 0);
+  await hurried.fill('#rules', 'example.com\n*.internal.example\nhurried.example');
+  await hurried.close({ runBeforeUnload: true });
+  await page.waitForTimeout(300);
+  const saved = (await readSettings()).customRules;
+  check('a rule typed just before closing the page is kept', saved.includes('hurried.example'), JSON.stringify(saved));
+}
+
 await page.fill('#rules', 'example.com\n*.internal.example\n');
 await page.waitForFunction(() => !document.getElementById('rulesMatch').hidden);
 check('a rule matching a kept page offers to remove it',

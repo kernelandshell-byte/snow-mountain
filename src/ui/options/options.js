@@ -222,18 +222,26 @@ chrome.commands.getAll().then((commands) => {
 byId('shortcutChange').addEventListener('click', () => {
   chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
 });
-let rulesTimer;
+let rulesTimer = null;
+async function saveRules() {
+  if (rulesTimer === null) return;
+  clearTimeout(rulesTimer);
+  rulesTimer = null;
+  const lines = rules.value.split('\n').map((line) => line.trim()).filter(Boolean);
+  await save({ customRules: lines });
+  describeRules(lines);
+  await checkRuleMatches();
+}
 rules.addEventListener('input', () => {
   clearTimeout(rulesTimer);
   // Saving on every keystroke would re-register content scripts constantly,
   // so this waits for a pause instead.
-  rulesTimer = setTimeout(async () => {
-    const lines = rules.value.split('\n').map((line) => line.trim()).filter(Boolean);
-    await save({ customRules: lines });
-    describeRules(lines);
-    await checkRuleMatches();
-  }, 700);
+  rulesTimer = setTimeout(saveRules, 700);
 });
+// Unless there is not going to be one. Typing a site and closing the tab lost
+// the rule, and the site went on being saved by somebody who had said not to.
+rules.addEventListener('change', saveRules);
+window.addEventListener('pagehide', () => { saveRules().catch(() => {}); });
 
 // A rule is read the way it was meant, not the way it was typed, and the
 // page says how, so nobody is left believing "https://www.example.com/"
