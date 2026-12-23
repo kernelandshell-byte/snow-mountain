@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, matchesRule, MODE } from '../src/core/capture-policy.js';
+import { compileRules, decide, matchesRule, MODE } from '../src/core/capture-policy.js';
 
 const base = { url: 'https://example.com/article', mode: MODE.BROAD };
 
@@ -216,4 +216,51 @@ test('AI chats, password managers and routers are covered by the shipped lists',
     'https://vault.bitwarden.com/#/vault', 'https://my.1password.com/vaults', 'https://myaccount.google.com/',
     'http://fritz.box/', 'http://printer.home/', 'https://x.com/i/chat/123',
   ]) assert.equal(decide({ ...base, url, rules }).capture, false, url);
+});
+
+test('a key in the path of a single page app is still a key', () => {
+  const refused = [
+    'https://app.example/#/reset-password/4f9c2a7be01d4c55a8e3',
+    'https://app.example/#/callback?code=4/0AX4XfWh&state=af0ifjsldkj',
+    'https://files.example/get?t=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3',
+    'https://files.example/share/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3',
+    'https://someone:secret@files.example/report',
+  ];
+  for (const url of refused) {
+    const verdict = decide({ ...base, url });
+    assert.equal(verdict.capture, false, url);
+    assert.match(verdict.reason, /the address contains/, url);
+  }
+});
+
+test('and an ordinary address that resembles one is not', () => {
+  const fine = [
+    'https://app.example/#/docs/getting-started',
+    'https://app.example/#/search?q=reset+password',
+    'https://blog.example/how-to-reset-a-password-safely',
+    'https://wiki.example/wiki/Eyjafjallaj%C3%B6kull',
+    'https://code.example/a.b.c/eyJ-not-a-token',
+    'https://mail-archive.example/list/someone@example.com/2024',
+  ];
+  for (const url of fine) assert.equal(decide({ ...base, url }).capture, true, url);
+});
+
+test('a compiled list of rules agrees with trying them one at a time', () => {
+  const rules = [
+    'example.com', 'docs.example.org/private', '*.bank.test', 'mail.*', '@private-network',
+    'one.two.example/a', 'localhost', 'co.uk/x', 'news.site/section/',
+  ];
+  const urls = [
+    'https://example.com/', 'https://sub.example.com/a', 'https://notexample.com/', 'https://example.com.evil.test/',
+    'https://docs.example.org/private', 'https://docs.example.org/private/x', 'https://docs.example.org/privateer',
+    'https://docs.example.org/public', 'https://bank.test/', 'https://my.bank.test/', 'https://a.b.bank.test/x',
+    'https://mail.google.com/', 'https://hotmail.com/', 'https://mail.x.y.z/', 'http://192.168.1.1/', 'http://10.0.0.5/a',
+    'http://localhost:3000/', 'https://one.two.example/a/b', 'https://two.example/a', 'https://b.co.uk/x', 'https://b.co.uk/y',
+    'https://news.site/section', 'https://news.site/section/1', 'https://www.news.site/section/1', 'not a url',
+  ];
+  const all = compileRules(rules);
+  for (const url of urls) {
+    assert.equal(all(url), rules.some((rule) => matchesRule(url, rule)), url);
+  }
+  assert.ok(urls.some((url) => all(url)) && urls.some((url) => !all(url)), 'both answers are exercised');
 });

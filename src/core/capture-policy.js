@@ -42,50 +42,93 @@ export function normaliseRule(raw) {
   return path ? host + '/' + path : host;
 }
 
-export function matchesRule(rawUrl, pattern) {
+// What a rule is compared against: the host without www., and the path.
+function addressOf(rawUrl) {
   let u;
   try {
     u = new URL(rawUrl);
   } catch {
-    return false;
+    return null;
   }
   // A trailing dot is a valid, identically-resolving root-label marker
   // (`mail.google.com.` navigates exactly like `mail.google.com`), and the
   // URL parser keeps it in `hostname`. Stripped here so a rule cannot be
   // defeated by a single dot at the end of a link.
-  const host = u.hostname.toLowerCase().replace(/^www\./, '').replace(/\.+$/, '');
-  const path = u.pathname.toLowerCase();
+  return {
+    host: u.hostname.toLowerCase().replace(/^www\./, '').replace(/\.+$/, ''),
+    path: u.pathname.toLowerCase(),
+  };
+}
 
-  const rule = normaliseRule(pattern);
-  if (!rule) return false;
-  if (rule === '@private-network') return isPrivateHost(host);
-
-  const [hostPart, ...pathParts] = rule.split('/');
-  const pathPattern = pathParts.join('/');
-  if (!hostPart) return false;
-
-  let hostOk;
-  if (hostPart.startsWith('*.')) {
-    const base = hostPart.slice(2);
-    hostOk = host.endsWith('.' + base);
-  } else if (hostPart.length > 2 && hostPart.endsWith('.*')) {
-    hostOk = host.startsWith(hostPart.slice(0, -1));
-  } else {
-    hostOk = host === hostPart || host.endsWith('.' + hostPart);
-  }
-  if (!hostOk) return false;
-  if (!pathPattern) return true;
-
-  if (pathPattern.endsWith('*')) {
-    const prefix = '/' + pathPattern.slice(0, -1);
+function pathMatches(path, pattern) {
+  if (!pattern) return true;
+  if (pattern.endsWith('*')) {
+    const prefix = '/' + pattern.slice(0, -1);
     if (path.startsWith(prefix)) return true;
     // "x.com/messages/*" has to cover the inbox at /messages itself, not
     // only the conversations under it.
     return prefix.endsWith('/') && path === prefix.slice(0, -1);
   }
-  const exact = '/' + pathPattern;
+  const exact = '/' + pattern;
   return path === exact || path === exact + '/';
 }
+
+// A whole list of rules as one test of an address.
+//
+// Asking each rule in turn is fine for one page and not for an archive: the
+// shipped lists are over five hundred rules, and applying them to thirty
+// thousand saved addresses, as an update does, meant seventeen million URL
+// parses and held the worker for eighteen seconds with every search waiting
+// behind it. So the rules are filed under the host they name, and an address
+// is parsed once and looked up by each of its own parts.
+export function compileRules(rules) {
+  const site = new Map(); // example.com        the host and its subdomains
+  const under = new Map(); // *.example.com     subdomains only
+  const label = new Map(); // webmail.*         hosts that start with it
+  let privateNetwork = false;
+
+  const file = (map, name, path) => {
+    if (map.has(name)) map.get(name).push(path);
+    else map.set(name, [path]);
+  };
+  for (const pattern of rules) {
+    const rule = normaliseRule(pattern);
+    if (!rule) continue;
+    if (rule === '@private-network') {
+      privateNetwork = true;
+      continue;
+    }
+    const slash = rule.indexOf('/');
+    const host = slash === -1 ? rule : rule.slice(0, slash);
+    const path = slash === -1 ? '' : rule.slice(slash + 1);
+    if (!host) continue;
+    if (host.startsWith('*.')) file(under, host.slice(2), path);
+    else if (host.length > 2 && host.endsWith('.*')) file(label, host.slice(0, -2), path);
+    else file(site, host, path);
+  }
+
+  const covers = (map, name, path) => {
+    const paths = map.get(name);
+    return !!paths && paths.some((pattern) => pathMatches(path, pattern));
+  };
+  return (rawUrl) => {
+    const address = addressOf(rawUrl);
+    if (!address) return false;
+    const { host, path } = address;
+    if (privateNetwork && isPrivateHost(host)) return true;
+    if (covers(site, host, path)) return true;
+    // a.b.example.com is under b.example.com, example.com and com, and starts
+    // with a, a.b and a.b.example.
+    for (let dot = host.indexOf('.'); dot !== -1; dot = host.indexOf('.', dot + 1)) {
+      const parent = host.slice(dot + 1);
+      if (covers(site, parent, path) || covers(under, parent, path)) return true;
+      if (label.size && covers(label, host.slice(0, dot), path)) return true;
+    }
+    return false;
+  };
+}
+
+export const matchesRule = (rawUrl, pattern) => compileRules([pattern])(rawUrl);
 
 // Addresses that only mean something on the network you are on: a router's
 // admin page, a NAS, a printer, a company's internal hosts. RFC 1918 and
@@ -157,6 +200,11 @@ const secretBySuffix = (name, value) =>
   (/[_-]?key$/.test(name) && name !== 'key' && looksLikeKey(value));
 const SECRET_PATH_WORDS = /^(reset|reset-password|password-reset|forgot-password|magic|magic-link|verify|verify-email|confirm|activate|invite|invitation|unsubscribe|auth|login|signin|sso)$/i;
 
+// A signed token says what it is by its shape: three base64url parts, the
+// first of which is a JSON object, whose first two characters always encode
+// to "eyJ". Worth recognising under any name, or none.
+const JWT = /^eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*$/;
+
 // A key is long, mixes letters with digits, and is not a slug. A slug is
 // mostly words joined by hyphens, underscores or dots:
 // `how-to-verify-email-in-2024` and `auth0-universal-login` are articles,
@@ -178,9 +226,19 @@ export function hasSecretInUrl(rawUrl) {
   } catch {
     return false;
   }
+  // Sign-in details written into the address itself. Chrome takes these out
+  // of the address a page reports; an imported file has no such help.
+  if (u.username || u.password) return true;
+  // A single page app keeps its own path and query after the "#", so
+  // "#/reset-password/<key>" and "#/callback?code=...&state=..." are read the
+  // same way as the address in front of them.
+  const fragment = u.hash.replace(/^#/, '');
+  const queryAt = fragment.indexOf('?');
+  const fragmentPath = queryAt === -1 ? fragment : fragment.slice(0, queryAt);
   const params = [
     ...u.searchParams.entries(),
-    ...new URLSearchParams(u.hash.replace(/^#/, '')).entries(),
+    ...new URLSearchParams(fragmentPath).entries(),
+    ...new URLSearchParams(queryAt === -1 ? '' : fragment.slice(queryAt + 1)).entries(),
   ].map(([name, value]) => [name.toLowerCase(), value]);
   const names = params.map(([name]) => name);
   // "code" on its own is ordinary; next to "state" it is an OAuth callback.
@@ -192,17 +250,32 @@ export function hasSecretInUrl(rawUrl) {
     if (SECRET_PARAMS.has(name)) return true;
     if (SECRET_IF_KEYLIKE.has(name) && looksLikeKey(value)) return true;
     if (secretBySuffix(name, value)) return true;
+    if (JWT.test(value)) return true;
   }
   // A key as a path segment, straight after a word that says what it is for:
   // /reset-password/<key>, /magic-link/<key>, /verify/<key>.
-  const segments = u.pathname.split('/');
-  for (let i = 0; i < segments.length - 1; i++) {
-    if (SECRET_PATH_WORDS.test(segments[i]) && looksLikeKey(segments[i + 1])) return true;
+  for (const path of [u.pathname, fragmentPath]) {
+    const segments = path.split('/');
+    for (let i = 0; i < segments.length; i++) {
+      if (JWT.test(segments[i])) return true;
+      if (i > 0 && SECRET_PATH_WORDS.test(segments[i - 1]) && looksLikeKey(segments[i])) return true;
+    }
   }
   return false;
 }
 
-const anyRuleMatches = (url, rules) => rules.some((r) => matchesRule(url, r));
+// The lists are built once and then only read, so one that is asked about
+// again and again, as an import does for every page in the file, is compiled
+// once.
+const compiled = new WeakMap();
+function anyRuleMatches(url, rules) {
+  let test = compiled.get(rules);
+  if (!test) {
+    test = compileRules(rules);
+    compiled.set(rules, test);
+  }
+  return test(url);
+}
 
 // Which of the pages already kept a set of rules now excludes, for applying
 // an exclusion to the past as well as the future. `secrets` adds addresses
